@@ -1,0 +1,52 @@
+name: Clone approved fork PR
+
+on:
+  workflow_run:
+    workflows:
+      - Fork PR review signal
+    types:
+      - completed
+  pull_request_target:
+    branches:
+      - main
+      - develop
+    types:
+      - synchronize
+      - closed
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+
+# Serialize per original pull request; workflow_run payloads carry no pull request number, so fall
+# back to the run id to keep unrelated runs apart. Only synchronize runs are cancelled, so a run that
+# is pushing a branch or opening a pull request is never interrupted.
+concurrency:
+  group: clone-fork-pr-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+
+jobs:
+  clone:
+    name: clone
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the base branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Install Node.js 26
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26'
+
+      - name: Test clone automation
+        run: node --test ".github/scripts/*.test.cjs"
+
+      - name: Clone, refresh, or close
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: node .github/scripts/clone-fork-pr.cjs
