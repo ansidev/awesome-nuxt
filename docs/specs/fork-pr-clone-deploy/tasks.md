@@ -153,7 +153,7 @@
   - _Depends: 5.5_
   - _Requirements: 7.1, 7.2, 7.3_
 
-- [ ] 5.7 (P) Record the ASN-1 repository settings in the change description
+- [x] 5.7 (P) Record the ASN-1 repository settings in the change description
   - List the environments, secrets, and branch protections created for ASN-1 that must be removed manually.
   - Do not delete or modify any repository setting from code.
   - Observable completion: the change description contains the settings list.
