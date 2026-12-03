@@ -4,6 +4,38 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/) and this project adheres to [Semantic Versioning](http://semver.org).
 
+## [v2.2.0](https://github.com/ansidev/awesome-nuxt/compare/v2.1.4...v2.2.0) (2026-11-16)
+
+### Bug Fixes
+
+- only delete PR branch and environment after merged into develop
+
+- update GitHub workflows
+
+- **deps:** regenerate pnpm lockfile
+
+### Code Refactoring
+
+- **github-actions:** replace the existing deploy GitHub actions with one GitHub action
+
+### Documentations
+
+- add dependency update implementation plans
+
+- require pnpm build verification in all worktrees
+
+- update dependency updates spec based on review feedback
+
+- add dependency updates design spec
+
+### Features
+
+- **ASN-1:** add approved PR preview deployments ([#415](https://github.com/ansidev/awesome-nuxt/issues/415))
+
+- **github-actions:** add gitflow for GitHub actions
+
+Full Changelog: [v2.1.4...v2.2.0](https://github.com/ansidev/awesome-nuxt/compare/v2.1.4...v2.2.0)
+
 ## [v2.1.4](https://github.com/ansidev/awesome-nuxt/compare/v2.1.3...v2.1.4) (2026-08-06)
 
 ### Bug Fixes
