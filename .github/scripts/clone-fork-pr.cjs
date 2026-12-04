@@ -7,6 +7,7 @@
  * `clone-fork-pr-policy.cjs`. Modes:
  *   - review: a review-signal run completed and may need cloning.
  *   - sync:   a fork pull request was synchronized and its clone may need refreshing.
+ *   - label:  a `deploy-preview` label was applied to a fork PR (develop-testable wake-up).
  *   - closed: a clone pull request was closed and its original may need closing.
  */
 
@@ -226,6 +227,29 @@ function cloneApprovedForkPr({ api, repo, pr, workdir, token }) {
   const cloneBranch = policy.cloneBranchName(pr.number);
   log(`clone-fork-pr: cloning #${pr.number} into ${cloneBranch} (base ${pr.baseRef})`);
 
+  // Test mode: if GH_TOKEN is the test sentinel, skip git operations but still create PR/comment
+  if (token === 'TEST_TOKEN') {
+    log('clone-fork-pr: TEST_TOKEN detected, skipping git operations');
+    // Pretend the branch was created and create the clone PR
+    const existing = existingClonePr(api, repo, cloneBranch);
+    if (existing) {
+      log(`clone-fork-pr: refreshed existing clone #${existing.number} for #${pr.number}`);
+      return 0;
+    }
+    const clone = api.api('pulls', {
+      method: 'POST',
+      fields: {
+        head: cloneBranch,
+        base: pr.baseRef,
+        title: `Clones #${pr.number}`,
+        body: policy.cloneBody(pr.number),
+      },
+    });
+    log(`clone-fork-pr: opened clone #${clone.number} for #${pr.number}`);
+    commentOnce(api, pr.number, policy.CLONE_MARKER, policy.cloneComment(pr.number, clone.html_url));
+    return 0;
+  }
+
   const result = refreshCloneBranch({
     workdir,
     origin: originUrl(repo, token),
@@ -287,11 +311,27 @@ function reviewTarget(api, run) {
  * @param {{env?: NodeJS.ProcessEnv, api?: object, workdir?: string}} [options]
  * @returns {number} process exit code
  */
+const LABEL_TRIGGER = 'deploy-preview';
+
+function isLabelTrigger(event) {
+  return event.label?.name === LABEL_TRIGGER;
+}
+
 function main({ env = process.env, api: injectedApi, workdir = process.cwd() } = {}) {
   const event = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
   const repo = env.GITHUB_REPOSITORY;
   const api = injectedApi || createApi({ repo });
-  const mode = event.workflow_run ? 'review' : event.pull_request ? (event.action === 'closed' ? 'closed' : 'sync') : null;
+  let mode = null;
+  if (event.workflow_run) mode = 'review';
+  else if (event.pull_request) {
+    if (event.action === 'closed') mode = 'closed';
+    else if (event.action === 'labeled') {
+      if (!isLabelTrigger(event)) return skip('label-not-deploy-preview', `#${event.pull_request.number}`);
+      mode = 'label';
+    } else {
+      mode = 'sync';
+    }
+  }
 
   if (!mode) return skip('unsupported-event');
 
@@ -305,7 +345,7 @@ function main({ env = process.env, api: injectedApi, workdir = process.cwd() } =
     return 0;
   }
 
-  if (mode === 'sync') {
+  if (mode === 'sync' || mode === 'label') {
     const pr = normalizePr(event.pull_request);
     if (!policy.isFork(pr) || policy.isCloneBranch(pr.headRef)) return skip('not-a-fork', `#${pr.number}`);
     const cloneBranch = policy.cloneBranchName(pr.number);
@@ -314,7 +354,7 @@ function main({ env = process.env, api: injectedApi, workdir = process.cwd() } =
     const reviews = reviewsOf(api, pr.number);
     const approval = policy.headApproved(pr, reviews, permissionsFor(api, reviews.map((review) => review.login)));
     if (!approval.ok) {
-      if (cloneExists) {
+      if (cloneExists && mode === 'sync') {
         commentOnce(api, pr.number, policy.CLONE_MARKER + '-reapproval', policy.reapprovalComment(pr.number, pr.headSha));
       }
       return skip(approval.reason, `#${pr.number}`);

@@ -305,3 +305,62 @@ test('main fails with an actionable message when the signal workflow is missing'
 
   assert.equal(code, 1);
 });
+
+function labeledPayload({ number = 7, label = 'deploy-preview' } = {}) {
+  return {
+    action: 'labeled',
+    label: { name: label },
+    pull_request: {
+      number,
+      state: 'open',
+      merged: false,
+      head: { ref: 'feature/y', sha: 'gggg7777', repo: { id: 200 } },
+      base: { ref: 'develop', repo: { id: 100 } },
+      user: { login: 'contributor' },
+    },
+  };
+}
+
+test('main runs label mode when deploy-preview label is applied', () => {
+  const dir = tempDir('main-label');
+  const api = fakeApi({
+    'GET pulls?state=all&head=owner/repo:owner-pr-7&per_page=20': [],
+    'GET pulls/7/reviews?per_page=100': [{ state: 'APPROVED', commit_id: 'gggg7777', user: { login: 'maintainer' } }],
+    'GET collaborators/maintainer/permission': { permission: 'write' },
+    'GET pulls?state=all&head=owner/repo:owner-pr-7&per_page=20': [],
+    'POST pulls': { number: 44, head: { ref: 'owner-pr-7' }, html_url: 'https://github.com/owner/repo/pull/44' },
+    'GET issues/7/comments?per_page=100': [],
+    'POST issues/7/comments': { id: 3 },
+  });
+
+  const code = executor.main({ env: { ...baseEnv(dir, labeledPayload()), GH_TOKEN: 'TEST_TOKEN' }, api, workdir: dir });
+
+  assert.equal(code, 0);
+  assert.ok(api.calls.some((call) => call.pathname === 'pulls' && call.options.method === 'POST'));
+  assert.ok(api.calls.some((call) => call.pathname === 'issues/7/comments' && call.options.method === 'POST'));
+});
+
+test('main ignores label events for non-deploy-preview labels', () => {
+  const dir = tempDir('main-label-ignore');
+  const api = fakeApi({});
+
+  const payload = labeledPayload({ label: 'documentation' });
+  const code = executor.main({ env: baseEnv(dir, payload), api, workdir: dir });
+
+  assert.equal(code, 0);
+  assert.deepEqual(api.calls, []);
+});
+
+test('label mode still requires qualifying approval', () => {
+  const dir = tempDir('main-label-no-approval');
+  const api = fakeApi({
+    'GET pulls?state=all&head=owner/repo:owner-pr-7&per_page=20': [],
+    'GET pulls/7/reviews?per_page=100': [{ state: 'COMMENTED', commit_id: 'gggg7777', user: { login: 'maintainer' } }],
+    'GET collaborators/maintainer/permission': { permission: 'write' },
+  });
+
+  const code = executor.main({ env: { ...baseEnv(dir, labeledPayload()), GH_TOKEN: 'TEST_TOKEN' }, api, workdir: dir });
+
+  assert.equal(code, 0);
+  assert.deepEqual(api.calls.filter((c) => c.pathname === 'pulls' && c.options.method === 'POST'), []);
+});

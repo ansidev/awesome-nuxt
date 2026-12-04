@@ -140,20 +140,28 @@
   - _Depends: 5.1_
   - _Requirements: 3.1, 3.2, 4.3, 9.2_
 
-- [ ] 5.5 Verify clone refresh reuses the same PR
+- [ ] 5.5 Verify label-triggered wake-up on develop
+  - Apply the `deploy-preview` label to an approved fork PR targeting `develop` and confirm the clone PR is created/updated with the same base branch and commits.
+  - Confirm the clone PR's deploy run receives secrets and the deploy job succeeds.
+  - Confirm a non-`deploy-preview` label does not trigger the flow.
+  - Observable completion: clone PR link and successful deploy run on develop attached to the change.
+  - _Depends: 5.1_
+  - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 9.2_
+
+- [ ] 5.6 Verify clone refresh reuses the same PR
   - Re-approve after new commits and confirm the existing clone branch is force-updated and the clone PR count stays at one.
   - Observable completion: one clone PR, updated head sha, single linkage comment.
   - _Depends: 5.3_
   - _Requirements: 4.1, 4.2, 4.4, 4.5, 6.4_
 
-- [ ] 5.6 Verify closure and cleanup after the clone merges
+- [ ] 5.7 Verify closure and cleanup after the clone merges
   - Merge the clone PR and confirm the original fork PR is closed with a reference to the merge.
   - Confirm the clone branch and the clone's PR environment are deleted, and that a missing fork branch does not fail the run.
   - Observable completion: original PR state and cleanup logs attached to the change.
-  - _Depends: 5.5_
+  - _Depends: 5.6_
   - _Requirements: 7.1, 7.2, 7.3_
 
-- [x] 5.7 (P) Record the ASN-1 repository settings in the change description
+- [x] 5.8 (P) Record the ASN-1 repository settings in the change description
   - List the environments, secrets, and branch protections created for ASN-1 that must be removed manually.
   - Do not delete or modify any repository setting from code.
   - Observable completion: the change description contains the settings list.

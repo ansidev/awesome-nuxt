@@ -13,6 +13,10 @@ on:
     types:
       - synchronize
       - closed
+      - labeled
+    # The 'labeled' trigger is filtered to the 'deploy-preview' label by the executor.
+    # This wake-up path works on develop without the workflow_run default-branch dependency.
+  
 
 permissions:
   contents: write
@@ -24,7 +28,7 @@ permissions:
 # is pushing a branch or opening a pull request is never interrupted.
 concurrency:
   group: clone-fork-pr-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'labeled' }}
 
 jobs:
   clone:

@@ -74,7 +74,11 @@ automation (unprivileged review signal → `workflow_run` consumer) plus a guard
 ### Architecture Pattern & Boundary Map
 
 Pattern: **unprivileged signal → privileged escalation**, with pure policy separated from side
-effects (testable core, thin executor).
+effects (testable core, thin executor). The label-triggered path adds a `pull_request_target`
+`labeled` event (filtered to `deploy-preview`) that reuses the same executor/policy without
+requiring the `workflow_run` default-branch dependency, making the approval→clone flow testable
+on `develop` before the workflows reach `main`. The label is a wake-up call, not a bypass —
+eligibility is re-verified via the REST API.
 
 ```mermaid
 flowchart LR
@@ -89,12 +93,15 @@ flowchart LR
     NB[owner-pr-N branch]
     CP[Clone PR]
     DP[deploy_to_netlify.yaml<br/>restored triggers]
+    LB[Label deploy-preview<br/>pull_request_target labeled]
   end
 
   Maintainer -->|approve review| RS
   RS -->|workflow_run completed| CW
   ForkPush[Fork push] -->|pull_request_target synchronize| CW
   CloneMerge[Clone merged] -->|pull_request_target closed| CW
+  Label[Maintainer applies
+deploy-preview label] -->|pull_request_target labeled| CW
   CW --> P
   CW --> X
   P -->|eligible| X
@@ -209,6 +216,28 @@ flowchart TD
   G --> H[no duplicate PR, no duplicate comment]
 ```
 
+### Label-triggered wake-up (develop-testable)
+
+```mermaid
+flowchart TD
+  A[pull_request_target: labeled deploy-preview] --> B{same repo?}
+  B -->|yes| Z[skip]
+  B -->|no| C{base in main,develop?}
+  C -->|no| Z
+  C -->|yes| D{clone exists for N?}
+  D -->|no| E{head SHA has qualifying approval?}
+  D -->|yes| E
+  E -->|no| F[exit 0, no clone, no comment]
+  E -->|yes| G[create/refresh owner-pr-N with force-with-lease]
+  G --> H[clone PR created/updated, comment on original once]
+```
+
+The `deploy-preview` label is an opt-in wake-up that reuses the same `pull_request_target` context
+and executor. It does not bypass approval — the executor re-queries reviews and permissions via
+REST API and only clones when the current head SHA carries a qualifying approval. The label
+trigger is cancellable like `synchronize` (same concurrency group), so a maintainer can apply and
+remove the label to retry without leaving stale runs.
+
 ### Clone merge → close original
 
 ```mermaid
@@ -301,17 +330,20 @@ flowchart LR
 **Responsibilities & Constraints**
 - Triggers:
   - `workflow_run: { workflows: ["Fork PR review signal"], types: [completed] }`
-  - `pull_request_target: { types: [synchronize] }`
-  - `pull_request_target: { types: [closed] }`
+  - `pull_request_target: { branches: [main, develop], types: [synchronize, closed, labeled] }`
+    The `labeled` trigger is filtered to the `deploy-preview` label by the executor (see
+    label-triggered flow above). This wake-up path works on `develop` without the `workflow_run`
+    default-branch dependency.
 - Workflow-level `permissions: contents: write, pull-requests: write, actions: read`; `GH_TOKEN:
   ${{ secrets.GH_TOKEN }}` for git push, PR creation, and comments.
 - Every job installs Node.js 26 with pinned `actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020`
   (`node-version: 26`) before running the scripts.
-- `concurrency: { group: clone-fork-pr-<original-number>, cancel-in-progress: <sync only> }`. The
+- `concurrency: { group: clone-fork-pr-<original-number>, cancel-in-progress: <sync|labeled> }`. The
   group uses an expression (`github.event.pull_request.number || github.run_id`) because review-mode
-  runs carry no PR number. Cancellation is enabled only for `pull_request_target` `synchronize`, so an
-  approval run is never killed mid-push; duplicate review runs are prevented by the API
-  existing-clone check rather than by concurrency.
+  runs carry no PR number. Cancellation is enabled for `pull_request_target` `synchronize` and
+  `labeled` actions, so a label application can be retried by removing/re-adding the label without
+  leaving stale runs; duplicate review runs are prevented by the API existing-clone check rather
+  than by concurrency.
 - Jobs run on a pinned `actions/checkout` of the original base branch with `fetch-depth: 0` (needed
   for merge-base and cherry-pick); fork content only ever arrives as a fetched remote ref.
 - Jobs: `resolve` (gate + eligibility) → `clone` (needs resolve, only when eligible) and, for the
@@ -327,15 +359,16 @@ flowchart LR
 **Contracts**: Event [x] / Batch [x]
 
 ##### Batch / Job Contract
-- Trigger: signal completion, fork PR `synchronize`, clone PR `closed`.
+- Trigger: signal completion, fork PR `synchronize`, fork PR `labeled` (with `deploy-preview`), clone PR `closed`.
 - Input / validation: `GITHUB_EVENT_PATH` payload + REST re-reads; all decisions delegated to
-  ClonePolicy; invalid or unsupported events exit 0 without side effects.
+  ClonePolicy; invalid or unsupported events exit 0 without side effects. The `labeled` trigger
+  checks `event.label.name === 'deploy-preview'` before proceeding.
 - Output / destination: `owner-pr-<n>` branch in the base repo, clone PR, comments on the original PR.
 - Idempotency & recovery: existing clone detection before creation; `--force-with-lease` refreshes;
   comment markers prevent duplicates; failure paths comment and exit non-zero.
 
 **Implementation Notes**
-- Integration: `node .github/scripts/clone-fork-pr.cjs <mode>` where mode is `review`, `sync`, or
+- Integration: `node .github/scripts/clone-fork-pr.cjs <mode>` where mode is `review`, `sync`, `label`, or
   `closed`.
 - Validation: token probe (`GET /repos/{repo}` plus a no-op permission check) before branch work.
 - Risks: run queueing on first-time contributors delays cloning; documented in the PR description.
