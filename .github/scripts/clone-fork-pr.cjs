@@ -109,6 +109,15 @@ function createApi({ repo, exec = defaultGhExec }) {
   };
 }
 
+// The clone branch is built in a throwaway work directory, and hosted runners ship without a
+// global git identity, so the cherry-pick commit must carry its own author/committer.
+const COMMIT_IDENTITY = [
+  '-c',
+  'user.name=github-actions[bot]',
+  '-c',
+  'user.email=41898282+github-actions[bot]@users.noreply.github.com',
+];
+
 function runGit(cwd, args, { allowFailure = false } = {}) {
   try {
     return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -156,11 +165,14 @@ function refreshCloneBranch({ workdir, origin, baseRef, number, cloneBranch }) {
   }
 
   try {
-    runGit(workdir, ['cherry-pick', '--no-merges', `${mergeBase}..refs/remotes/pr/${number}`]);
+    runGit(workdir, [...COMMIT_IDENTITY, 'cherry-pick', '--no-merges', `${mergeBase}..refs/remotes/pr/${number}`]);
   } catch (error) {
     const output = `${error.stdout || ''}\n${error.stderr || ''}`;
     const conflictShas = conflictShasFromOutput(output);
     runGit(workdir, ['cherry-pick', '--abort'], { allowFailure: true });
+    // Only a cherry-pick that named unapplied commits is a real conflict; anything else is an
+    // environment failure and must not be reported to the pull request as a conflict.
+    if (!conflictShas.length) throw error;
     return { ok: false, reason: 'conflict', conflictShas };
   }
 

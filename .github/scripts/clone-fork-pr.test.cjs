@@ -25,6 +25,37 @@ function tempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}-`));
 }
 
+/**
+ * Run `fn` with no ambient git identity, mirroring a hosted runner that ships no global git config.
+ * The executor shells out with `process.env`, so its commit identity has to survive this.
+ */
+function withoutGitIdentity(fn) {
+  const emptyConfig = path.join(tempDir('no-git-identity'), 'gitconfig');
+  fs.writeFileSync(emptyConfig, '');
+  const keys = [
+    'GIT_CONFIG_GLOBAL',
+    'GIT_CONFIG_SYSTEM',
+    'GIT_CONFIG_NOSYSTEM',
+    'GIT_AUTHOR_NAME',
+    'GIT_AUTHOR_EMAIL',
+    'GIT_COMMITTER_NAME',
+    'GIT_COMMITTER_EMAIL',
+  ];
+  const saved = keys.map((key) => [key, process.env[key]]);
+  process.env.GIT_CONFIG_GLOBAL = emptyConfig;
+  process.env.GIT_CONFIG_SYSTEM = emptyConfig;
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  for (const key of keys.slice(3)) delete process.env[key];
+  try {
+    return fn();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
 function writeFile(dir, name, content) {
   fs.writeFileSync(path.join(dir, name), content);
 }
@@ -77,13 +108,15 @@ test('refreshCloneBranch creates the clone branch from the pull request head', (
   const { root, origin, fork, number, baseRef } = setupRepos();
   const workdir = path.join(root, 'work');
 
-  const result = executor.refreshCloneBranch({
-    workdir,
-    origin,
-    baseRef,
-    number,
-    cloneBranch: `owner-pr-${number}`,
-  });
+  const result = withoutGitIdentity(() =>
+    executor.refreshCloneBranch({
+      workdir,
+      origin,
+      baseRef,
+      number,
+      cloneBranch: `owner-pr-${number}`,
+    }),
+  );
 
   assert.equal(result.ok, true);
   const expected = git(fork, ['rev-parse', 'HEAD']).trim();
@@ -99,18 +132,22 @@ test('refreshCloneBranch replaces an existing clone branch instead of layering h
   const { root, origin, fork, number, baseRef } = setupRepos();
   const workdir = path.join(root, 'work');
 
-  executor.refreshCloneBranch({ workdir, origin, baseRef, number, cloneBranch: `owner-pr-${number}` });
+  withoutGitIdentity(() =>
+    executor.refreshCloneBranch({ workdir, origin, baseRef, number, cloneBranch: `owner-pr-${number}` }),
+  );
 
   const second = commit(fork, 'content.md', 'base\nfeature\nmore\n', 'follow-up commit');
   git(fork, ['push', '-q', '-f', 'origin', `HEAD:refs/pull/${number}/head`]);
 
-  const result = executor.refreshCloneBranch({
-    workdir,
-    origin,
-    baseRef,
-    number,
-    cloneBranch: `owner-pr-${number}`,
-  });
+  const result = withoutGitIdentity(() =>
+    executor.refreshCloneBranch({
+      workdir,
+      origin,
+      baseRef,
+      number,
+      cloneBranch: `owner-pr-${number}`,
+    }),
+  );
 
   assert.equal(result.ok, true);
   assert.equal(
