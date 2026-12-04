@@ -1,6 +1,6 @@
 {
   "name": "awesome-nuxt",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "description": "🎉 A curated list of awesome things related to Nuxt.js",
   "private": true,
   "repository": {
@@ -29,7 +29,8 @@
     "dev": "vuepress dev content",
     "build": "vuepress build content",
     "lint": "markdownlint-cli2 ./content/**/*.md ",
-    "test": "pnpm lint"
+    "test": "pnpm lint",
+    "test:scripts": "node --test \".github/scripts/*.test.cjs\""
   },
   "devDependencies": {
     "@vuepress/bundler-vite": "^2.0.0-rc.26",

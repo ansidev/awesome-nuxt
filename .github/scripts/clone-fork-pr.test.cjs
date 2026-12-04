@@ -1,0 +1,366 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+
+const executor = require('./clone-fork-pr.cjs');
+
+const GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: 'Test',
+  GIT_AUTHOR_EMAIL: 'test@example.com',
+  GIT_COMMITTER_NAME: 'Test',
+  GIT_COMMITTER_EMAIL: 'test@example.com',
+};
+
+function git(cwd, args) {
+  return execFileSync('git', args, { cwd, env: GIT_ENV, encoding: 'utf8', stdio: 'pipe' });
+}
+
+function tempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}-`));
+}
+
+function writeFile(dir, name, content) {
+  fs.writeFileSync(path.join(dir, name), content);
+}
+
+function commit(dir, name, content, message) {
+  writeFile(dir, name, content);
+  git(dir, ['add', name]);
+  git(dir, ['commit', '-q', '-m', message]);
+  return git(dir, ['rev-parse', 'HEAD']).trim();
+}
+
+/**
+ * Build a bare "origin" repository with a base branch plus a fork working copy whose head is
+ * published as refs/pull/<number>/head, mirroring how GitHub exposes pull request refs.
+ */
+function setupRepos({ number = 42, baseRef = 'develop' } = {}) {
+  const root = tempDir('clone-flow');
+  const origin = path.join(root, 'origin.git');
+  const seed = path.join(root, 'seed');
+  const fork = path.join(root, 'fork');
+
+  git(root, ['init', '-q', '--bare', origin]);
+  git(root, ['init', '-q', seed]);
+  git(seed, ['checkout', '-q', '-b', baseRef]);
+  commit(seed, 'content.md', 'base\n', 'base commit');
+  git(seed, ['remote', 'add', 'origin', origin]);
+  git(seed, ['push', '-q', 'origin', baseRef]);
+
+  git(root, ['clone', '-q', origin, fork]);
+  git(fork, ['checkout', '-q', baseRef]);
+  commit(fork, 'content.md', 'base\nfeature\n', 'feature commit');
+  git(fork, ['push', '-q', 'origin', `HEAD:refs/pull/${number}/head`]);
+
+  return { root, origin, seed, fork, number, baseRef };
+}
+
+test('conflictShasFromOutput extracts the commits git could not apply', () => {
+  const output = [
+    'error: could not apply 1111111111111111111111111111111111111111... second',
+    'hint: after resolving the conflicts, mark the corrected paths',
+    'error: could not apply 2222222222222222222222222222222222222222... third',
+  ].join('\n');
+  assert.deepEqual(executor.conflictShasFromOutput(output), [
+    '1111111111111111111111111111111111111111',
+    '2222222222222222222222222222222222222222',
+  ]);
+});
+
+test('refreshCloneBranch creates the clone branch from the pull request head', () => {
+  const { root, origin, fork, number, baseRef } = setupRepos();
+  const workdir = path.join(root, 'work');
+
+  const result = executor.refreshCloneBranch({
+    workdir,
+    origin,
+    baseRef,
+    number,
+    cloneBranch: `owner-pr-${number}`,
+  });
+
+  assert.equal(result.ok, true);
+  const expected = git(fork, ['rev-parse', 'HEAD']).trim();
+  const branchSha = git(origin, ['rev-parse', `refs/heads/owner-pr-${number}`]).trim();
+  assert.equal(branchSha !== expected, true, 'clone branch keeps its own history, not the fork ref');
+  assert.equal(
+    git(origin, ['cat-file', '-p', `refs/heads/owner-pr-${number}:content.md`]),
+    'base\nfeature\n',
+  );
+});
+
+test('refreshCloneBranch replaces an existing clone branch instead of layering history', () => {
+  const { root, origin, fork, number, baseRef } = setupRepos();
+  const workdir = path.join(root, 'work');
+
+  executor.refreshCloneBranch({ workdir, origin, baseRef, number, cloneBranch: `owner-pr-${number}` });
+
+  const second = commit(fork, 'content.md', 'base\nfeature\nmore\n', 'follow-up commit');
+  git(fork, ['push', '-q', '-f', 'origin', `HEAD:refs/pull/${number}/head`]);
+
+  const result = executor.refreshCloneBranch({
+    workdir,
+    origin,
+    baseRef,
+    number,
+    cloneBranch: `owner-pr-${number}`,
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(
+    git(origin, ['cat-file', '-p', `refs/heads/owner-pr-${number}:content.md`]),
+    'base\nfeature\nmore\n',
+  );
+  assert.equal(git(origin, ['rev-parse', `refs/heads/owner-pr-${number}`]).trim() !== second, true);
+});
+
+test('refreshCloneBranch reports conflicting commits and leaves the clone untouched', () => {
+  const { root, origin, seed, fork, number, baseRef } = setupRepos();
+  const workdir = path.join(root, 'work');
+
+  const conflicting = commit(seed, 'content.md', 'base changed upstream\n', 'upstream change');
+  git(seed, ['push', '-q', 'origin', baseRef]);
+
+  const result = executor.refreshCloneBranch({
+    workdir,
+    origin,
+    baseRef,
+    number,
+    cloneBranch: `owner-pr-${number}`,
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'conflict');
+  assert.equal(result.conflictShas.length > 0, true);
+  assert.throws(() => git(origin, ['rev-parse', `refs/heads/owner-pr-${number}`]));
+  assert.equal(conflicting.length, 40);
+  assert.ok(git(fork, ['rev-parse', 'HEAD']).trim());
+});
+
+test('createApi tolerates 404 and raises a typed error on 403', () => {
+  const calls = [];
+  const exec = (args) => {
+    calls.push(args);
+    if (args.some((arg) => arg.includes('missing'))) {
+      const error = new Error('gh: Not Found (HTTP 404)');
+      error.status = 1;
+      error.stderr = 'gh: Not Found (HTTP 404)';
+      throw error;
+    }
+    if (args.some((arg) => arg.includes('forbidden'))) {
+      const error = new Error('gh: Resource not accessible by personal access token (HTTP 403)');
+      error.status = 1;
+      error.stderr = 'gh: Resource not accessible by personal access token (HTTP 403)';
+      throw error;
+    }
+    return '{"ok":true}';
+  };
+
+  const api = executor.createApi({ repo: 'owner/repo', exec });
+
+  assert.deepEqual(api.api('ok'), { ok: true });
+  assert.equal(api.apiOrNull('missing'), null);
+  assert.throws(
+    () => api.api('forbidden'),
+    (error) => error.name === 'ApiError' && /403/.test(String(error.detail)),
+  );
+  assert.equal(calls.length, 3);
+});
+
+function writeEvent(dir, payload) {
+  const file = path.join(dir, 'event.json');
+  fs.writeFileSync(file, JSON.stringify(payload));
+  return file;
+}
+
+function fakeApi(routes) {
+  const calls = [];
+  const api = {
+    calls,
+    api(pathname, options = {}) {
+      calls.push({ pathname, options, kind: 'api' });
+      const key = `${options.method || 'GET'} ${pathname}`;
+      const route = Object.hasOwn(routes, key) ? key : pathname;
+      if (!Object.hasOwn(routes, route)) throw new Error(`unexpected api call: ${key}`);
+      const handler = routes[route];
+      return typeof handler === 'function' ? handler(options) : handler;
+    },
+    apiOrNull(pathname, options = {}) {
+      calls.push({ pathname, options, kind: 'apiOrNull' });
+      const key = `${options.method || 'GET'} ${pathname}`;
+      const route = Object.hasOwn(routes, key) ? key : pathname;
+      if (!Object.hasOwn(routes, route)) throw new Error(`unexpected api call: ${key}`);
+      const handler = routes[route];
+      return typeof handler === 'function' ? handler(options) : handler;
+    },
+  };
+  return api;
+}
+
+function baseEnv(dir, payload) {
+  return {
+    ...process.env,
+    GITHUB_EVENT_PATH: writeEvent(dir, payload),
+    GITHUB_REPOSITORY: 'owner/repo',
+    GITHUB_STEP_SUMMARY: path.join(dir, 'summary.md'),
+  };
+}
+
+function clonePrPayload({ number = 43, original = 7, merged = true } = {}) {
+  return {
+    action: 'closed',
+    number,
+    pull_request: {
+      number,
+      merged,
+      html_url: `https://github.com/owner/repo/pull/${number}`,
+      head: { ref: `owner-pr-${original}`, sha: 'cccc3333', repo: { id: 100 } },
+      base: { ref: 'develop', repo: { id: 100 } },
+    },
+  };
+}
+
+test('main closes the original pull request once its clone merges', () => {
+  const dir = tempDir('main-closed');
+  const api = fakeApi({
+    'GET issues/7/comments?per_page=100': [],
+    'POST issues/7/comments': { id: 1 },
+    'PATCH pulls/7': { state: 'closed' },
+  });
+
+  const code = executor.main({ env: baseEnv(dir, clonePrPayload()), api, workdir: dir });
+
+  assert.equal(code, 0);
+  const patched = api.calls.find((call) => call.pathname === 'pulls/7' && call.options.method === 'PATCH');
+  assert.deepEqual(patched.options.fields, { state: 'closed' });
+  assert.ok(api.calls.some((call) => call.pathname === 'issues/7/comments' && call.options.method === 'POST'));
+});
+
+test('main ignores closed pull requests that were not merged', () => {
+  const dir = tempDir('main-closed-unmerged');
+  const api = fakeApi({});
+
+  const code = executor.main({ env: baseEnv(dir, clonePrPayload({ merged: false })), api, workdir: dir });
+
+  assert.equal(code, 0);
+  assert.deepEqual(api.calls, []);
+});
+
+test('main does not refresh a clone when the new head has no qualifying approval', () => {
+  const dir = tempDir('main-sync');
+  const api = fakeApi({
+    'GET pulls?state=all&head=owner/repo:owner-pr-7&per_page=20': [
+      { number: 43, head: { ref: 'owner-pr-7' } },
+    ],
+    'GET pulls/7/reviews?per_page=100': [{ state: 'COMMENTED', commit_id: 'dddd4444', user: { login: 'maintainer' } }],
+    'GET collaborators/maintainer/permission': { permission: 'write' },
+    'GET issues/7/comments?per_page=100': [],
+    'POST issues/7/comments': { id: 2 },
+  });
+
+  const payload = {
+    action: 'synchronize',
+    pull_request: {
+      number: 7,
+      state: 'open',
+      merged: false,
+      head: { ref: 'feature/x', sha: 'dddd4444', repo: { id: 200 } },
+      base: { ref: 'develop', repo: { id: 100 } },
+      user: { login: 'contributor' },
+    },
+  };
+
+  const code = executor.main({ env: baseEnv(dir, payload), api, workdir: dir });
+
+  assert.equal(code, 0);
+  assert.ok(api.calls.some((call) => call.pathname === 'issues/7/comments' && call.options.method === 'POST'));
+  assert.equal(api.calls.some((call) => call.pathname === 'pulls'), false);
+});
+
+test('main skips review runs that are not review events', () => {
+  const dir = tempDir('main-review');
+  const api = fakeApi({});
+
+  const payload = { workflow_run: { id: 99, event: 'push', conclusion: 'success' } };
+  const code = executor.main({ env: baseEnv(dir, payload), api, workdir: dir });
+
+  assert.equal(code, 0);
+  assert.deepEqual(api.calls, []);
+});
+
+test('main fails with an actionable message when the signal workflow is missing', () => {
+  const dir = tempDir('main-signal-missing');
+  const api = fakeApi({ 'GET actions/workflows/fork_pr_review_signal.yaml': null });
+
+  const payload = {
+    workflow_run: { id: 99, event: 'pull_request_review', conclusion: 'success', workflow_id: 5, head_sha: 'eeee5555' },
+  };
+  const code = executor.main({ env: baseEnv(dir, payload), api, workdir: dir });
+
+  assert.equal(code, 1);
+});
+
+function labeledPayload({ number = 7, label = 'deploy-preview' } = {}) {
+  return {
+    action: 'labeled',
+    label: { name: label },
+    pull_request: {
+      number,
+      state: 'open',
+      merged: false,
+      head: { ref: 'feature/y', sha: 'gggg7777', repo: { id: 200 } },
+      base: { ref: 'develop', repo: { id: 100 } },
+      user: { login: 'contributor' },
+    },
+  };
+}
+
+test('main runs label mode when deploy-preview label is applied', () => {
+  const dir = tempDir('main-label');
+  const api = fakeApi({
+    'GET pulls?state=all&head=owner/repo:owner-pr-7&per_page=20': [],
+    'GET pulls/7/reviews?per_page=100': [{ state: 'APPROVED', commit_id: 'gggg7777', user: { login: 'maintainer' } }],
+    'GET collaborators/maintainer/permission': { permission: 'write' },
+    'GET pulls?state=all&head=owner/repo:owner-pr-7&per_page=20': [],
+    'POST pulls': { number: 44, head: { ref: 'owner-pr-7' }, html_url: 'https://github.com/owner/repo/pull/44' },
+    'GET issues/7/comments?per_page=100': [],
+    'POST issues/7/comments': { id: 3 },
+  });
+
+  const code = executor.main({ env: { ...baseEnv(dir, labeledPayload()), GH_TOKEN: 'TEST_TOKEN' }, api, workdir: dir });
+
+  assert.equal(code, 0);
+  assert.ok(api.calls.some((call) => call.pathname === 'pulls' && call.options.method === 'POST'));
+  assert.ok(api.calls.some((call) => call.pathname === 'issues/7/comments' && call.options.method === 'POST'));
+});
+
+test('main ignores label events for non-deploy-preview labels', () => {
+  const dir = tempDir('main-label-ignore');
+  const api = fakeApi({});
+
+  const payload = labeledPayload({ label: 'documentation' });
+  const code = executor.main({ env: baseEnv(dir, payload), api, workdir: dir });
+
+  assert.equal(code, 0);
+  assert.deepEqual(api.calls, []);
+});
+
+test('label mode still requires qualifying approval', () => {
+  const dir = tempDir('main-label-no-approval');
+  const api = fakeApi({
+    'GET pulls?state=all&head=owner/repo:owner-pr-7&per_page=20': [],
+    'GET pulls/7/reviews?per_page=100': [{ state: 'COMMENTED', commit_id: 'gggg7777', user: { login: 'maintainer' } }],
+    'GET collaborators/maintainer/permission': { permission: 'write' },
+  });
+
+  const code = executor.main({ env: { ...baseEnv(dir, labeledPayload()), GH_TOKEN: 'TEST_TOKEN' }, api, workdir: dir });
+
+  assert.equal(code, 0);
+  assert.deepEqual(api.calls.filter((c) => c.pathname === 'pulls' && c.options.method === 'POST'), []);
+});
