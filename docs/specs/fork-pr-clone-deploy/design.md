@@ -466,7 +466,11 @@ module.exports = { /* all of the above */ };
   on a working tree created from `origin/<base>`; push `HEAD:refs/heads/owner-pr-<n>` with
   `--force-with-lease`.
 - Conflict detection parses `could not apply <sha>` lines from cherry-pick output; the report lists
-  those SHAs and leaves any existing clone untouched.
+  those SHAs and leaves any existing clone untouched. Only a pick naming unapplied commits counts
+  as a conflict — any other pick failure aborts the run instead of commenting a false conflict.
+- The cherry-pick commit carries an explicit identity (`git -c user.name=... -c user.email=...`).
+  Hosted runners ship without a global git config, and the default branch context has no identity
+  either, so the pick must not depend on ambient configuration.
 - Duplicate protection: `GET /pulls?head=<base_owner>:owner-pr-<n>&state=all` decides create vs
   update; comment markers decide whether a comment is posted.
 
