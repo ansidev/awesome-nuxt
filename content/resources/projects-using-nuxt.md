@@ -160,3 +160,4 @@
 - [Perguidex](https://perguidex.io) - Perguidex lets you keep track of everything in one place, so you can get it all done and enjoy more peace of mind by living your life to the fullest ✨
 - [Project Powder](https://theprojectpowder.com/) - A snow resort discovery PWA built using NuxtJS and Buefy.
 - [Together](https://together.game/) - Question game for deeper conversations: everyone answers in private, then all answers are revealed at once. Prerendered site and game client built with Nuxt 4, installable as a PWA.
+- [Melingva](https://melingva.com/) - Vocabulary app for English, French, Spanish, German and Italian built on spaced repetition, with a Nuxt web app packaged for iOS and Android with Capacitor.
