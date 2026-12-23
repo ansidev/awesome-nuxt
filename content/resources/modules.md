@@ -174,3 +174,4 @@
 - [nuxt-toastflow](https://github.com/adrianjanocko/toastflow/tree/main/packages/nuxt) - Headless toast (notification) engine for Nuxt (Vue 3 renderer, TS-first, CSS-first theming, highly customizable).
 - [nuxt-i18n-micro](https://github.com/s00d/nuxt-i18n-micro) - Lightweight, high-performance i18n module for Nuxt with strategy-based routing and minimal overhead.
 - [@ciphera-net/pulse-nuxt](https://github.com/ciphera-net/pulse-nuxt) - Add Pulse Analytics to a Nuxt site — privacy-first, cookieless web analytics in one module, under 3 KB, with no runtime dependencies.
+- [plandalf-nuxt](https://github.com/plandalf/plandalf-nuxt) - Add buy buttons, checkouts on the page and deadline timers from [Plandalf](https://plandalf.com) as components.
