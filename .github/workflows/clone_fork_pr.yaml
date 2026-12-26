@@ -14,9 +14,9 @@ on:
       - synchronize
       - closed
       - labeled
-    # The 'labeled' trigger is filtered to the 'deploy-preview' label by the executor.
+    # The 'labeled' trigger is filtered to the 'deploy-preview' label by setup, so a non-matching
+    # label shows up as a skipped setup node instead of a wasted run.
     # This wake-up path works on develop without the workflow_run default-branch dependency.
-  
 
 permissions:
   contents: write
@@ -24,23 +24,20 @@ permissions:
   actions: read
 
 # Serialize per original pull request; workflow_run payloads carry no pull request number, so fall
-# back to the run id to keep unrelated runs apart. Only synchronize runs are cancelled, so a run that
-# is pushing a branch or opening a pull request is never interrupted.
+# back to the run id to keep unrelated runs apart. Only synchronize runs are cancelled, so a run
+# that is pushing a branch or opening a pull request is never interrupted.
 concurrency:
   group: clone-fork-pr-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'labeled' }}
 
 jobs:
-  clone:
-    name: clone
+  setup:
+    name: setup
     runs-on: ubuntu-latest
+    # Runs for every trigger except `closed`: close_pr runs alone on clone merges so the other
+    # five jobs are skipped, not missing.
+    if: github.event_name == 'workflow_run' || github.event.action == 'synchronize' || github.event.action == 'labeled'
     steps:
-      - name: Check out the base branch
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}
-          fetch-depth: 0
-
       - name: Install Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -49,8 +46,134 @@ jobs:
       - name: Test clone automation
         run: node --test ".github/scripts/*.test.cjs"
 
-      - name: Clone, refresh, or close
+      - name: Resolve event and publish run context
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
-        run: node .github/scripts/clone-fork-pr.cjs
+        run: node .github/scripts/clone-fork-pr.cjs setup
+
+      - name: Upload run context
+        uses: actions/upload-artifact@v4
+        with:
+          name: context-json
+          path: context.json
+          retention-days: 1
+
+  check_approval:
+    name: check_approval
+    runs-on: ubuntu-latest
+    needs: setup
+    # `approved` is re-read from the API inside the stage; the artifact never authorizes anything.
+    if: !cancelled() && (needs.setup.outputs.mode == 'review' || needs.setup.outputs.mode == 'sync' || needs.setup.outputs.mode == 'label')
+    steps:
+      - name: Install Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Download run context
+        uses: actions/download-artifact@v5
+        with:
+          name: context-json
+
+      - name: Check approval and credential
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: node .github/scripts/clone-fork-pr.cjs check_approval
+
+  check_sync_status:
+    name: check_sync_status
+    runs-on: ubuntu-latest
+    needs: [setup, check_approval]
+    if: !cancelled() && needs.check_approval.outputs.approved == 'true'
+    steps:
+      - name: Check out the base branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.setup.outputs.base_ref || github.event.pull_request.base.ref || github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Install Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Download run context
+        uses: actions/download-artifact@v5
+        with:
+          name: context-json
+
+      - name: Check sync status
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: node .github/scripts/clone-fork-pr.cjs check_sync_status
+
+  sync_branch:
+    name: sync_branch
+    runs-on: ubuntu-latest
+    needs: [setup, check_approval, check_sync_status]
+    if: !cancelled() && needs.check_approval.outputs.approved == 'true' && needs.check_sync_status.outputs.status != 'conflict'
+    steps:
+      - name: Check out the base branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.setup.outputs.base_ref || github.event.pull_request.base.ref || github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Install Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Download run context
+        uses: actions/download-artifact@v5
+        with:
+          name: context-json
+
+      - name: Sync the clone branch
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: node .github/scripts/clone-fork-pr.cjs sync_branch
+
+  create_clone_pr:
+    name: create_clone_pr
+    runs-on: ubuntu-latest
+    needs: [setup, check_approval, sync_branch]
+    if: !cancelled() && (needs.sync_branch.outputs.status == 'synced' || needs.sync_branch.outputs.status == 'behind')
+    steps:
+      - name: Install Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Download run context
+        uses: actions/download-artifact@v5
+        with:
+          name: context-json
+
+      - name: Create or refresh the clone pull request
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: node .github/scripts/clone-fork-pr.cjs create_clone_pr
+
+  close_pr:
+    name: close_pr
+    runs-on: ubuntu-latest
+    # Runs on `closed` only; setup is intentionally skipped so a merged clone shows one node plus
+    # five skipped nodes, not six.
+    if: github.event_name == 'pull_request_target' && github.event.action == 'closed' && github.event.pull_request.merged == true
+    steps:
+      - name: Install Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Close the original pull request
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: node .github/scripts/clone-fork-pr.cjs close_pr

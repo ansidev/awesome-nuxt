@@ -401,3 +401,357 @@ test('label mode still requires qualifying approval', () => {
   assert.equal(code, 0);
   assert.deepEqual(api.calls.filter((c) => c.pathname === 'pulls' && c.options.method === 'POST'), []);
 });
+
+test('runSetup writes the versioned run context and publishes scalar outputs', () => {
+  const dir = tempDir('setup');
+  const payload = {
+    action: 'synchronize',
+    pull_request: {
+      number: 7,
+      state: 'open',
+      merged: false,
+      head: { ref: 'feature/x', sha: 'gggg7777', repo: { id: 200 } },
+      base: { ref: 'develop', repo: { id: 100 } },
+      user: { login: 'contributor' },
+    },
+  };
+  const outputsFile = path.join(dir, 'outputs.txt');
+  fs.writeFileSync(outputsFile, '');
+  const env = {
+    ...baseEnv(dir, payload),
+    GITHUB_OUTPUT: outputsFile,
+  };
+
+  const result = executor.runSetup({ env, workdir: dir });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.mode, 'sync');
+  assert.equal(result.pr.number, 7);
+
+  const context = JSON.parse(fs.readFileSync(path.join(dir, 'context.json'), 'utf8'));
+  assert.equal(context.version, 1);
+  assert.equal(context.mode, 'sync');
+  assert.equal(context.origin, 'owner/repo');
+  assert.equal(context.cloneBranch, 'owner-pr-7');
+  assert.equal(context.pr.number, 7);
+  assert.equal(context.pr.baseRef, 'develop');
+  assert.equal(context.pr.headRef, 'feature/x');
+  assert.equal(context.pr.headSha, 'gggg7777');
+
+  const outputs = fs.readFileSync(path.join(dir, 'outputs.txt'), 'utf8');
+  assert.ok(outputs.includes('mode=sync'));
+  assert.ok(outputs.includes('pr_number=7'));
+  assert.ok(outputs.includes('base_ref=develop'));
+  assert.ok(outputs.includes('head_ref=feature/x'));
+  assert.ok(outputs.includes('head_sha=gggg7777'));
+  assert.ok(outputs.includes('clone_branch=owner-pr-7'));
+  assert.ok(!outputs.includes('GH_TOKEN'));
+});
+
+test('runSetup resolves a workflow_run review event', () => {
+  const dir = tempDir('setup-review');
+  const payload = {
+    workflow_run: {
+      id: 99,
+      event: 'pull_request_review',
+      conclusion: 'success',
+      workflow_id: 5,
+      head_sha: 'eeee5555',
+      head_repository: { full_name: 'contributor/fork', id: 300 },
+      head_branch: 'feature/x',
+    },
+  };
+  const env = { ...baseEnv(dir, payload), GITHUB_OUTPUT: path.join(dir, 'outputs.txt') };
+  const result = executor.runSetup({ env, workdir: dir });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.mode, 'review');
+  assert.equal(result.pr, null);
+  const context = JSON.parse(fs.readFileSync(path.join(dir, 'context.json'), 'utf8'));
+  assert.equal(context.mode, 'review');
+  assert.equal(context.run.head_sha, 'eeee5555');
+  assert.equal(context.run.head_repository.full_name, 'contributor/fork');
+});
+
+test('runSetup skips labels that are not deploy-preview', () => {
+  const dir = tempDir('setup-label');
+  const env = baseEnv(dir, labeledPayload({ label: 'documentation' }));
+  const result = executor.runSetup({ env, workdir: dir });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.skip, 'label-not-deploy-preview');
+  assert.equal(fs.existsSync(path.join(dir, 'context.json')), false);
+});
+
+test('runSetup rejects unsupported events', () => {
+  const dir = tempDir('setup-unsupported');
+  const env = { ...baseEnv(dir, { ref: 'refs/heads/main' }), GITHUB_OUTPUT: path.join(dir, 'outputs.txt') };
+  const result = executor.runSetup({ env, workdir: dir });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.skip, 'unsupported-event');
+});
+
+const contextMod = require('./clone-fork-pr-run-context.cjs');
+
+test('validateContext rejects an unknown schema version', () => {
+  assert.throws(
+    () => contextMod.validateContext({ version: 2, mode: 'sync', origin: 'owner/repo', pr: null, cloneBranch: null }),
+    /unsupported schema version/,
+  );
+});
+
+test('validateContext rejects an invalid mode', () => {
+  assert.throws(
+    () => contextMod.validateContext({ version: 1, mode: 'bogus', origin: 'owner/repo', pr: null, cloneBranch: null }),
+    /invalid mode/,
+  );
+});
+
+test('runCheckApproval approves a qualifying write-access approval', () => {
+  const dir = tempDir('approve');
+  const payload = {
+    action: 'synchronize',
+    pull_request: {
+      number: 7,
+      state: 'open',
+      merged: false,
+      head: { ref: 'feature/x', sha: 'gggg7777', repo: { id: 200 } },
+      base: { ref: 'develop', repo: { id: 100 } },
+      user: { login: 'contributor' },
+    },
+  };
+  const env = { ...baseEnv(dir, payload), GH_TOKEN: 'x' };
+  const pr = executor.normalizePr(payload.pull_request);
+  const api = fakeApi({
+    'GET pulls/7/reviews?per_page=100': [{ state: 'APPROVED', commit_id: 'gggg7777', user: { login: 'maintainer' } }],
+    'GET collaborators/maintainer/permission': { permission: 'write' },
+  });
+
+  const result = executor.runCheckApproval({ env, api, context: { mode: 'sync' }, pr });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.approved, true);
+  assert.equal(result.sha, 'gggg7777');
+  assert.equal(result.pr.number, 7);
+});
+
+test('runCheckApproval rejects a stale approval', () => {
+  const dir = tempDir('approve-stale');
+  const payload = {
+    action: 'synchronize',
+    pull_request: {
+      number: 7,
+      state: 'open',
+      merged: false,
+      head: { ref: 'feature/x', sha: 'gggg7777', repo: { id: 200 } },
+      base: { ref: 'develop', repo: { id: 100 } },
+      user: { login: 'contributor' },
+    },
+  };
+  const env = { ...baseEnv(dir, payload), GH_TOKEN: 'x' };
+  const pr = executor.normalizePr(payload.pull_request);
+  const api = fakeApi({
+    'GET pulls/7/reviews?per_page=100': [{ state: 'APPROVED', commit_id: 'old', user: { login: 'maintainer' } }],
+    'GET collaborators/maintainer/permission': { permission: 'write' },
+    'GET pulls?state=all&head=owner/repo:owner-pr-7&per_page=20': [],
+  });
+
+  const result = executor.runCheckApproval({ env, api, context: { mode: 'sync' }, pr });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.approved, false);
+  assert.equal(result.reason, 'stale-approval');
+});
+
+test('runCheckApproval fails on credential error', () => {
+  const dir = tempDir('approve-cred');
+  const payload = {
+    action: 'synchronize',
+    pull_request: {
+      number: 7,
+      state: 'open',
+      merged: false,
+      head: { ref: 'feature/x', sha: 'gggg7777', repo: { id: 200 } },
+      base: { ref: 'develop', repo: { id: 100 } },
+      user: { login: 'contributor' },
+    },
+  };
+  const env = { ...baseEnv(dir, payload), GH_TOKEN: 'x' };
+  const pr = executor.normalizePr(payload.pull_request);
+  const run = {
+    event: 'pull_request_review',
+    conclusion: 'success',
+    workflow_id: 5,
+    head_sha: 'gggg7777',
+    head_repository: { full_name: 'contributor/fork', id: 300 },
+    head_branch: 'feature/x',
+    id: 99,
+  };
+  const api = fakeApi({
+    'GET pulls/7/reviews?per_page=100': [{ state: 'APPROVED', commit_id: 'gggg7777', user: { login: 'maintainer' } }],
+    'GET collaborators/maintainer/permission': { permission: 'write' },
+    'GET actions/workflows/fork_pr_review_signal.yaml': { id: 5 },
+    'GET pulls?state=open&head=contributor/fork:feature/x&per_page=20': [
+      { number: 7, state: 'open', head: { sha: 'gggg7777', repo: { id: 300 }, ref: 'feature/x' }, base: { ref: 'develop', repo: { id: 100 } } },
+    ],
+    'GET issues/7/comments?per_page=100': [],
+    'POST issues/7/comments': { id: 1 },
+    'GET repos/owner/repo': () => {
+      throw new Error('boom');
+    },
+  });
+
+  const result = executor.runCheckApproval({ env, api, context: { mode: 'review', run }, pr });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.fail, 'credential check failed');
+});
+
+test('runCheckSyncStatus reports synced when the base is an ancestor of the head', () => {
+  const { root, origin, fork, number, baseRef } = setupRepos();
+  const workdir = path.join(root, 'work');
+  const env = { ...process.env, GH_TOKEN: 'x' };
+  const head = git(fork, ['rev-parse', 'HEAD']).trim();
+  const pr = { number, baseRef, headRef: 'feature/x', headSha: head, baseRepoId: 100, headRepoId: 200, authorLogin: 'contributor' };
+
+  const result = executor.runCheckSyncStatus({ env, workdir, origin, pr });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.data.status, 'synced');
+  assert.equal(result.data.count, 0);
+});
+
+test('runCheckSyncStatus reports behind with the missing commit count', () => {
+  const { root, origin, seed, fork, number, baseRef } = setupRepos();
+  const workdir = path.join(root, 'work');
+  const env = { ...process.env, GH_TOKEN: 'x' };
+  commit(seed, 'upstream.md', 'upstream\n', 'upstream commit');
+  git(seed, ['push', '-q', 'origin', baseRef]);
+  const head = git(fork, ['rev-parse', 'HEAD']).trim();
+  const pr = { number, baseRef, headRef: 'feature/x', headSha: head, baseRepoId: 100, headRepoId: 200, authorLogin: 'contributor' };
+
+  const result = executor.runCheckSyncStatus({ env, workdir, origin, pr });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.data.status, 'behind');
+  assert.equal(result.data.count, 1);
+});
+
+test('runCheckSyncStatus reports conflict for diverged histories', () => {
+  const { root, origin, seed, fork, number, baseRef } = setupRepos();
+  const workdir = path.join(root, 'work');
+  const env = { ...process.env, GH_TOKEN: 'x' };
+  commit(seed, 'content.md', 'base changed upstream\n', 'upstream change');
+  git(seed, ['push', '-q', 'origin', baseRef]);
+  commit(fork, 'content.md', 'base\nfeature\nfork change\n', 'fork change');
+  git(fork, ['push', '-q', 'origin', `HEAD:refs/pull/${number}/head`]);
+  const head = git(fork, ['rev-parse', 'HEAD']).trim();
+  const pr = { number, baseRef, headRef: 'feature/x', headSha: head, baseRepoId: 100, headRepoId: 200, authorLogin: 'contributor' };
+
+  const result = executor.runCheckSyncStatus({ env, workdir, origin, pr });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.data.status, 'conflict');
+  assert.equal(result.data.count, 1);
+});
+
+test('runCheckSyncStatus does not move origin refs', () => {
+  const { root, origin, fork, number, baseRef } = setupRepos();
+  const workdir = path.join(root, 'work');
+  const env = { ...process.env, GH_TOKEN: 'x' };
+  const before = git(origin, ['rev-parse', 'HEAD']).trim();
+  const head = git(fork, ['rev-parse', 'HEAD']).trim();
+  const pr = { number, baseRef, headRef: 'feature/x', headSha: head, baseRepoId: 100, headRepoId: 200, authorLogin: 'contributor' };
+
+  executor.runCheckSyncStatus({ env, workdir, origin, pr });
+
+  assert.equal(git(origin, ['rev-parse', 'HEAD']).trim(), before);
+});
+
+test('runSyncBranch skips when sync status is conflict', () => {
+  const dir = tempDir('sync-conflict');
+  const env = { ...process.env, GH_TOKEN: 'x' };
+  const pr = { number: 7, baseRef: 'develop', headRef: 'feature/x', headSha: 'hhhh', baseRepoId: 100, headRepoId: 200, authorLogin: 'contributor' };
+
+  const result = executor.runSyncBranch({ env, workdir: dir, syncStatus: 'conflict', pr });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.skip, 'conflict');
+});
+
+test('runSyncBranch skips git work under TEST_TOKEN', () => {
+  const dir = tempDir('sync-test');
+  const env = { ...process.env, GH_TOKEN: 'TEST_TOKEN' };
+  const pr = { number: 7, baseRef: 'develop', headRef: 'feature/x', headSha: 'hhhh', baseRepoId: 100, headRepoId: 200, authorLogin: 'contributor' };
+
+  const result = executor.runSyncBranch({ env, workdir: dir, context: {}, pr });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.data.skipped, 'test');
+});
+
+test('runCreateClonePr opens a clone PR and comments once', () => {
+  const dir = tempDir('create');
+  const env = { ...baseEnv(dir, labeledPayload()), GH_TOKEN: 'x' };
+  const pr = { number: 7, baseRef: 'develop', headRef: 'feature/x', headSha: 'gggg7777', baseRepoId: 100, headRepoId: 200, authorLogin: 'contributor' };
+  const api = fakeApi({
+    'GET pulls?state=all&head=owner/repo:owner-pr-7&per_page=20': [],
+    'POST pulls': { number: 44, head: { ref: 'owner-pr-7' }, html_url: 'https://github.com/owner/repo/pull/44' },
+    'GET issues/7/comments?per_page=100': [],
+    'POST issues/7/comments': { id: 1 },
+  });
+
+  const result = executor.runCreateClonePr({ env, api, workdir: dir, pr });
+
+  assert.equal(result.ok, true);
+  assert.ok(api.calls.some((c) => c.pathname === 'pulls' && c.options.method === 'POST'));
+  const comments = api.calls.filter((c) => c.pathname === 'issues/7/comments' && c.options.method === 'POST');
+  assert.equal(comments.length, 1);
+});
+
+test('runCreateClonePr reuses an existing clone PR', () => {
+  const dir = tempDir('create-reuse');
+  const env = { ...baseEnv(dir, labeledPayload()), GH_TOKEN: 'x' };
+  const pr = { number: 7, baseRef: 'develop', headRef: 'feature/x', headSha: 'gggg7777', baseRepoId: 100, headRepoId: 200, authorLogin: 'contributor' };
+  const api = fakeApi({
+    'GET pulls?state=all&head=owner/repo:owner-pr-7&per_page=20': [{ number: 43, head: { ref: 'owner-pr-7' } }],
+  });
+
+  const result = executor.runCreateClonePr({ env, api, workdir: dir, pr });
+
+  assert.equal(result.ok, true);
+  assert.equal(api.calls.filter((c) => c.pathname === 'pulls' && c.options.method === 'POST').length, 0);
+  assert.equal(api.calls.filter((c) => c.pathname === 'issues/7/comments' && c.options.method === 'POST').length, 0);
+});
+
+test('runClosePr closes the original after a merged clone', () => {
+  const dir = tempDir('close');
+  const event = clonePrPayload();
+  const env = { ...baseEnv(dir, event), GH_TOKEN: 'x' };
+  const api = fakeApi({
+    'GET issues/7/comments?per_page=100': [],
+    'POST issues/7/comments': { id: 1 },
+    'PATCH pulls/7': { state: 'closed' },
+  });
+
+  const result = executor.runClosePr({ env, api, event });
+
+  assert.equal(result.ok, true);
+  const patch = api.calls.find((c) => c.pathname === 'pulls/7' && c.options.method === 'PATCH');
+  assert.equal(patch.options.fields.state, 'closed');
+  assert.ok(api.calls.some((c) => c.pathname === 'issues/7/comments' && c.options.method === 'POST'));
+});
+
+test('runClosePr skips an unmerged close', () => {
+  const dir = tempDir('close-unmerged');
+  const event = clonePrPayload({ merged: false });
+  const env = { ...baseEnv(dir, event), GH_TOKEN: 'x' };
+  const api = fakeApi({});
+
+  const result = executor.runClosePr({ env, api, event });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.skip, 'not-a-merged-clone');
+  assert.equal(api.calls.length, 0);
+});
