@@ -232,8 +232,8 @@ function handle(result) {
  * @param {object} data
  * @returns {void}
  */
-function publishStageOutputs(data) {
-  const outputFile = process.env.GITHUB_OUTPUT;
+function publishStageOutputs(data, env = process.env) {
+  const outputFile = env.GITHUB_OUTPUT;
   if (!outputFile) return;
   const lines = Object.entries(data)
     .filter(([, value]) => value !== undefined && value !== null)
@@ -690,18 +690,7 @@ function resolveStagePr(context, api) {
   }
 
   if (!context.pr) return { ok: false, skip: 'missing-pull-request' };
-  return {
-    ok: true,
-    pr: {
-      number: context.pr.number,
-      baseRef: context.pr.baseRef,
-      headRef: context.pr.headRef,
-      headSha: context.pr.headSha,
-      baseRepoId: context.pr.baseRepoId,
-      headRepoId: context.pr.headRepoId,
-      authorLogin: context.pr.authorLogin,
-    },
-  };
+  return { ok: true, pr: normalizePr(api.api(`pulls/${context.pr.number}`)) };
 }
 
 /**
@@ -727,9 +716,15 @@ function runStage(stage, { env = process.env, api: injectedApi, workdir = proces
   }
 
   if (stage === 'check_approval') {
-    const approval = runCheckApproval({ env, api, workdir, context, pr: contextPr(context) });
+    let pr = null;
+    if (context.mode !== 'review') {
+      const target = resolveStagePr(context, api);
+      if (!target.ok) return handle(target);
+      pr = target.pr;
+    }
+    const approval = runCheckApproval({ env, api, workdir, context, pr });
     if (!approval.ok) return handle(approval);
-    publishStageOutputs({ approved: String(approval.approved), reason: approval.reason || '' });
+    publishStageOutputs({ approved: String(approval.approved), reason: approval.reason || '' }, env);
     return 0;
   }
 
@@ -740,7 +735,7 @@ function runStage(stage, { env = process.env, api: injectedApi, workdir = proces
   if (stage === 'check_sync_status') {
     const sync = runCheckSyncStatus({ env, api, workdir, context, pr });
     if (!sync.ok) return handle(sync);
-    publishStageOutputs({ status: sync.data.status, count: String(sync.data.count) });
+    publishStageOutputs({ status: sync.data.status, count: String(sync.data.count) }, env);
     return 0;
   }
 
@@ -749,7 +744,7 @@ function runStage(stage, { env = process.env, api: injectedApi, workdir = proces
     if (!['synced', 'behind', 'conflict'].includes(status)) return fail('missing sync status');
     const branch = runSyncBranch({ env, api, workdir, context, pr, syncStatus: status });
     if (!branch.ok) return handle(branch);
-    publishStageOutputs({ status, clone_branch: branch.data.cloneBranch, head_sha: branch.data.headSha });
+    publishStageOutputs({ status, clone_branch: branch.data.cloneBranch, head_sha: branch.data.headSha }, env);
     return 0;
   }
 
@@ -758,19 +753,6 @@ function runStage(stage, { env = process.env, api: injectedApi, workdir = proces
   }
 
   return fail('unknown stage', stage || '(empty)');
-}
-
-function contextPr(context) {
-  if (!context.pr) return null;
-  return {
-    number: context.pr.number,
-    baseRef: context.pr.baseRef,
-    headRef: context.pr.headRef,
-    headSha: context.pr.headSha,
-    baseRepoId: context.pr.baseRepoId,
-    headRepoId: context.pr.headRepoId,
-    authorLogin: context.pr.authorLogin,
-  };
 }
 
 /**
@@ -808,7 +790,7 @@ function main({ env = process.env, api: injectedApi, workdir = fs.mkdtempSync(pa
   // Stage 2: check_approval — re-reads approvals and credentials from the API
   const approval = runCheckApproval({ env, api, workdir, context, pr: targetPr });
   if (!approval.ok) return handle(approval);
-  publishStageOutputs({ approved: String(approval.approved), reason: approval.reason || '' });
+  publishStageOutputs({ approved: String(approval.approved), reason: approval.reason || '' }, env);
   if (!approval.approved) {
     const cloneExists = Boolean(existingClonePr(api, repo, policy.cloneBranchName(targetPr.number)));
     if (cloneExists && mode === 'sync') {
@@ -820,12 +802,12 @@ function main({ env = process.env, api: injectedApi, workdir = fs.mkdtempSync(pa
   // Stage 3: check_sync_status — synced / behind / conflict before branch work
   const sync = runCheckSyncStatus({ env, api, workdir, context, pr: targetPr });
   if (!sync.ok) return handle(sync);
-  publishStageOutputs({ status: sync.data.status, count: String(sync.data.count) });
+  publishStageOutputs({ status: sync.data.status, count: String(sync.data.count) }, env);
 
   // Stage 4: sync_branch — gated by the workflow `if`; defends itself too
   const branch = runSyncBranch({ env, api, workdir, context, pr: targetPr, syncStatus: sync.data.status });
   if (!branch.ok) return handle(branch);
-  publishStageOutputs({ status: sync.data.status, clone_branch: branch.data.cloneBranch, head_sha: branch.data.headSha });
+  publishStageOutputs({ status: sync.data.status, clone_branch: branch.data.cloneBranch, head_sha: branch.data.headSha }, env);
 
   // Stage 5: create_clone_pr
   return handle(runCreateClonePr({ env, api, workdir, context, pr: targetPr }));

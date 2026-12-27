@@ -265,6 +265,26 @@ test('main setup stage writes context in its workdir and stops before approval',
   assert.deepEqual(api.calls, []);
 });
 
+test('main approval stage reloads the current pull request from context', () => {
+  const dir = tempDir('stage-approval');
+  const output = path.join(dir, 'github-output');
+  const currentPr = labeledPayload().pull_request;
+  const api = fakeApi({
+    'GET pulls/7': currentPr,
+    'GET pulls/7/reviews?per_page=100': [],
+    'GET pulls?state=all&head=owner/repo:owner-pr-7&per_page=20': [],
+  });
+  const env = { ...baseEnv(dir, labeledPayload()), GITHUB_OUTPUT: output };
+
+  assert.equal(executor.main({ env, api, workdir: dir, stage: 'setup' }), 0);
+  assert.equal(executor.main({ env, api, workdir: dir, stage: 'check_approval' }), 0);
+
+  assert.ok(api.calls.some((call) => call.pathname === 'pulls/7'));
+  assert.ok(api.calls.some((call) => call.pathname === 'pulls/7/reviews?per_page=100'));
+  assert.match(fs.readFileSync(output, 'utf8'), /^approved=false$/m);
+  assert.match(fs.readFileSync(output, 'utf8'), /^reason=no-approval$/m);
+});
+
 function clonePrPayload({ number = 43, original = 7, merged = true } = {}) {
   return {
     action: 'closed',
