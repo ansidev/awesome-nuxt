@@ -345,21 +345,27 @@ function originUrl(repo, token) {
     : `https://github.com/${repo}.git`;
 }
 
-function reviewTarget(api, run) {
+function reviewTarget(api, run, origin) {
   if (run.event !== 'pull_request_review' || run.conclusion !== 'success') {
     return { ok: false, reason: 'unexpected-run' };
   }
   const signalWorkflow = api.apiOrNull(`actions/workflows/${SIGNAL_WORKFLOW_FILE}`);
   if (!signalWorkflow) return { ok: false, reason: 'signal-workflow-missing' };
   if (signalWorkflow.id !== run.workflow_id) return { ok: false, reason: 'unexpected-workflow' };
-  if (!run.head_repository?.full_name || !run.head_branch) return { ok: false, reason: 'missing-run-identity' };
+  if (!run.head_repository?.full_name || !run.head_branch || !run.head_sha) {
+    return { ok: false, reason: 'missing-run-identity' };
+  }
 
-  const candidates = api.apiOrNull(`pulls?state=open&head=${run.head_repository.full_name}:${run.head_branch}&per_page=20`) || [];
+  const originRepo = (origin || '').toLowerCase();
+  const signalRepo = run.head_repository.full_name.toLowerCase();
+  const candidates = api.apiOrNull('pulls?state=open&per_page=100') || [];
   const matches = candidates.filter((pull) => {
+    const headRepo = pull.head?.repo;
     return (
       pull.head?.sha === run.head_sha &&
-      pull.head?.repo?.id === run.head_repository.id &&
-      pull.head?.ref === run.head_branch
+      pull.head?.ref === run.head_branch &&
+      (!originRepo || pull.base?.repo?.full_name?.toLowerCase() === originRepo) &&
+      (signalRepo === originRepo || headRepo?.full_name?.toLowerCase() === signalRepo)
     );
   });
   if (matches.length !== 1) return { ok: false, reason: 'unresolved-pull-request' };
@@ -467,7 +473,7 @@ function runCheckApproval({ env = process.env, api: injectedApi, workdir, contex
 
   let targetPr = pr;
   if (context.mode === 'review') {
-    const target = reviewTarget(api, context.run);
+    const target = reviewTarget(api, context.run, repo);
     if (!target.ok) {
       if (target.reason === 'signal-workflow-missing') {
         return { ok: false, fail: 'signal workflow not on default branch', detail: SIGNAL_WORKFLOW_FILE };
@@ -679,7 +685,7 @@ function runClosePr({ env = process.env, api: injectedApi, event } = {}) {
  */
 function resolveStagePr(context, api) {
   if (context.mode === 'review') {
-    const target = reviewTarget(api, context.run);
+    const target = reviewTarget(api, context.run, context.origin);
     if (!target.ok) {
       if (target.reason === 'signal-workflow-missing') {
         return { ok: false, fail: 'signal workflow not on default branch', detail: SIGNAL_WORKFLOW_FILE };
@@ -779,7 +785,7 @@ function main({ env = process.env, api: injectedApi, workdir = fs.mkdtempSync(pa
   // Resolve the original pull request (review mode resolves it from the signal run)
   let targetPr = eventPr;
   if (mode === 'review') {
-    const target = reviewTarget(api, context.run);
+    const target = reviewTarget(api, context.run, repo);
     if (!target.ok) {
       if (target.reason === 'signal-workflow-missing') return fail('signal workflow not on default branch', SIGNAL_WORKFLOW_FILE);
       return skip(target.reason);
