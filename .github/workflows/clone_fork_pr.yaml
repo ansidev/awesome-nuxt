@@ -71,6 +71,9 @@ jobs:
     name: check_approval
     runs-on: ubuntu-latest
     needs: setup
+    outputs:
+      approved: ${{ steps.check_approval.outputs.approved }}
+      reason: ${{ steps.check_approval.outputs.reason }}
     # `approved` is re-read from the API inside the stage; the artifact never authorizes anything.
     if: ${{ !cancelled() && (needs.setup.outputs.mode == 'review' || needs.setup.outputs.mode == 'sync' || needs.setup.outputs.mode == 'label') }}
     steps:
@@ -88,6 +91,7 @@ jobs:
           name: context-json
 
       - name: Check approval and credential
+        id: check_approval
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
@@ -97,6 +101,9 @@ jobs:
     name: check_sync_status
     runs-on: ubuntu-latest
     needs: [setup, check_approval]
+    outputs:
+      status: ${{ steps.check_sync_status.outputs.status }}
+      count: ${{ steps.check_sync_status.outputs.count }}
     if: ${{ !cancelled() && needs.check_approval.outputs.approved == 'true' }}
     steps:
       - name: Check out the base branch
@@ -116,6 +123,7 @@ jobs:
           name: context-json
 
       - name: Check sync status
+        id: check_sync_status
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
@@ -125,6 +133,10 @@ jobs:
     name: sync_branch
     runs-on: ubuntu-latest
     needs: [setup, check_approval, check_sync_status]
+    outputs:
+      status: ${{ steps.sync_branch.outputs.status }}
+      clone_branch: ${{ steps.sync_branch.outputs.clone_branch }}
+      head_sha: ${{ steps.sync_branch.outputs.head_sha }}
     if: ${{ !cancelled() && needs.check_approval.outputs.approved == 'true' && needs.check_sync_status.outputs.status != 'conflict' }}
     steps:
       - name: Check out the base branch
@@ -144,7 +156,9 @@ jobs:
           name: context-json
 
       - name: Sync the clone branch
+        id: sync_branch
         env:
+          SYNC_STATUS: ${{ needs.check_sync_status.outputs.status }}
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
         run: node .github/scripts/clone-fork-pr.cjs sync_branch

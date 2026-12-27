@@ -249,6 +249,22 @@ function baseEnv(dir, payload) {
   };
 }
 
+test('main setup stage writes context in its workdir and stops before approval', () => {
+  const dir = tempDir('stage-setup');
+  const output = path.join(dir, 'github-output');
+  const api = fakeApi({});
+  const env = { ...baseEnv(dir, labeledPayload()), GITHUB_OUTPUT: output };
+
+  const code = executor.main({ env, api, workdir: dir, stage: 'setup' });
+
+  assert.equal(code, 0);
+  const context = JSON.parse(fs.readFileSync(path.join(dir, 'context.json'), 'utf8'));
+  assert.equal(context.mode, 'label');
+  assert.match(fs.readFileSync(output, 'utf8'), /^mode=label$/m);
+  assert.match(fs.readFileSync(output, 'utf8'), /^base_ref=develop$/m);
+  assert.deepEqual(api.calls, []);
+});
+
 function clonePrPayload({ number = 43, original = 7, merged = true } = {}) {
   return {
     action: 'closed',
@@ -616,6 +632,19 @@ test('runCheckSyncStatus reports synced when the base is an ancestor of the head
   const pr = { number, baseRef, headRef: 'feature/x', headSha: head, baseRepoId: 100, headRepoId: 200, authorLogin: 'contributor' };
 
   const result = executor.runCheckSyncStatus({ env, workdir, origin, pr });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.data.status, 'synced');
+  assert.equal(result.data.count, 0);
+});
+
+test('runCheckSyncStatus reuses an existing checkout origin', () => {
+  const { origin, fork, number, baseRef } = setupRepos();
+  const env = { ...process.env, GH_TOKEN: 'x' };
+  const head = git(fork, ['rev-parse', 'HEAD']).trim();
+  const pr = { number, baseRef, headRef: 'feature/x', headSha: head, baseRepoId: 100, headRepoId: 200, authorLogin: 'contributor' };
+
+  const result = executor.runCheckSyncStatus({ env, workdir: fork, origin, pr });
 
   assert.equal(result.ok, true);
   assert.equal(result.data.status, 'synced');

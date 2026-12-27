@@ -522,9 +522,10 @@ function runCheckSyncStatus({ env = process.env, api: injectedApi, workdir, cont
   }
 
   fs.mkdirSync(workdir, { recursive: true });
-
-  runGit(workdir, ['init', '-q', '.']);
-  runGit(workdir, ['remote', 'add', 'origin', origin]);
+  if (!fs.existsSync(path.join(workdir, '.git'))) runGit(workdir, ['init', '-q', '.']);
+  const remote = runGitWithCode(workdir, ['remote', 'get-url', 'origin']);
+  if (remote.code === 0) runGit(workdir, ['remote', 'set-url', 'origin', origin]);
+  else runGit(workdir, ['remote', 'add', 'origin', origin]);
   runGit(workdir, ['fetch', '-q', '--no-tags', 'origin', `+refs/heads/${pr.baseRef}:refs/remotes/origin/${pr.baseRef}`]);
   runGit(workdir, ['fetch', '-q', '--no-tags', 'origin', `+refs/pull/${pr.number}/head:refs/remotes/pr/${pr.number}`]);
 
@@ -671,12 +672,116 @@ function runClosePr({ env = process.env, api: injectedApi, event } = {}) {
 }
 
 /**
- * Orchestrates the stages in order. Kept as a thin wrapper so the `require.main` entrypoint
- * and existing callers keep working.
+ * Resolve a pull request stored in the cross-job run context.
+ * @param {object} context
+ * @param {object} api
+ * @returns {{ok: true, pr: object} | {ok: false, skip?: string, fail?: string, detail?: string}}
+ */
+function resolveStagePr(context, api) {
+  if (context.mode === 'review') {
+    const target = reviewTarget(api, context.run);
+    if (!target.ok) {
+      if (target.reason === 'signal-workflow-missing') {
+        return { ok: false, fail: 'signal workflow not on default branch', detail: SIGNAL_WORKFLOW_FILE };
+      }
+      return { ok: false, skip: target.reason };
+    }
+    return { ok: true, pr: normalizePr(target.pr) };
+  }
+
+  if (!context.pr) return { ok: false, skip: 'missing-pull-request' };
+  return {
+    ok: true,
+    pr: {
+      number: context.pr.number,
+      baseRef: context.pr.baseRef,
+      headRef: context.pr.headRef,
+      headSha: context.pr.headSha,
+      baseRepoId: context.pr.baseRepoId,
+      headRepoId: context.pr.headRepoId,
+      authorLogin: context.pr.authorLogin,
+    },
+  };
+}
+
+/**
+ * Run exactly one workflow stage. Each job gets its own workspace and reads the setup artifact.
+ * @param {string} stage
  * @param {{env?: NodeJS.ProcessEnv, api?: object, workdir?: string}} [options]
  * @returns {number} process exit code
  */
-function main({ env = process.env, api: injectedApi, workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'fork-pr-clone-')) } = {}) {
+function runStage(stage, { env = process.env, api: injectedApi, workdir = process.cwd() } = {}) {
+  const api = injectedApi || createApi({ repo: env.GITHUB_REPOSITORY });
+
+  if (stage === 'setup') return handle(runSetup({ env, api, workdir }));
+  if (stage === 'close_pr') {
+    const event = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
+    return handle(runClosePr({ env, api, event }));
+  }
+
+  let context;
+  try {
+    context = contextModule.readContext({ workdir });
+  } catch (error) {
+    return fail('run context', error.message);
+  }
+
+  if (stage === 'check_approval') {
+    const approval = runCheckApproval({ env, api, workdir, context, pr: contextPr(context) });
+    if (!approval.ok) return handle(approval);
+    publishStageOutputs({ approved: String(approval.approved), reason: approval.reason || '' });
+    return 0;
+  }
+
+  const target = resolveStagePr(context, api);
+  if (!target.ok) return handle(target);
+  const pr = target.pr;
+
+  if (stage === 'check_sync_status') {
+    const sync = runCheckSyncStatus({ env, api, workdir, context, pr });
+    if (!sync.ok) return handle(sync);
+    publishStageOutputs({ status: sync.data.status, count: String(sync.data.count) });
+    return 0;
+  }
+
+  if (stage === 'sync_branch') {
+    const status = env.SYNC_STATUS;
+    if (!['synced', 'behind', 'conflict'].includes(status)) return fail('missing sync status');
+    const branch = runSyncBranch({ env, api, workdir, context, pr, syncStatus: status });
+    if (!branch.ok) return handle(branch);
+    publishStageOutputs({ status, clone_branch: branch.data.cloneBranch, head_sha: branch.data.headSha });
+    return 0;
+  }
+
+  if (stage === 'create_clone_pr') {
+    return handle(runCreateClonePr({ env, api, workdir, context, pr }));
+  }
+
+  return fail('unknown stage', stage || '(empty)');
+}
+
+function contextPr(context) {
+  if (!context.pr) return null;
+  return {
+    number: context.pr.number,
+    baseRef: context.pr.baseRef,
+    headRef: context.pr.headRef,
+    headSha: context.pr.headSha,
+    baseRepoId: context.pr.baseRepoId,
+    headRepoId: context.pr.headRepoId,
+    authorLogin: context.pr.authorLogin,
+  };
+}
+
+/**
+ * Orchestrates the stages in order for existing callers; workflow jobs pass a stage name to run
+ * only that stage in its own runner.
+ * @param {{env?: NodeJS.ProcessEnv, api?: object, workdir?: string, stage?: string}} [options]
+ * @returns {number} process exit code
+ */
+function main({ env = process.env, api: injectedApi, workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'fork-pr-clone-')), stage } = {}) {
+  if (stage) return runStage(stage, { env, api: injectedApi, workdir });
+
   const repo = env.GITHUB_REPOSITORY;
   const api = injectedApi || createApi({ repo });
 
@@ -759,7 +864,9 @@ module.exports = {
 
 if (require.main === module) {
   try {
-    process.exitCode = main({ workdir: fs.mkdtempSync(path.join(os.tmpdir(), 'fork-pr-clone-')) });
+    const stage = process.argv[2];
+    const workdir = stage ? process.cwd() : fs.mkdtempSync(path.join(os.tmpdir(), 'fork-pr-clone-'));
+    process.exitCode = main({ stage, workdir });
   } catch (error) {
     process.stderr.write(`::error title=clone-fork-pr::${error.message}\n`);
     process.exitCode = 1;
