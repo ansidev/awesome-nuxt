@@ -35,6 +35,9 @@ jobs:
   setup:
     name: setup
     runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.resolve.outputs.mode }}
+      base_ref: ${{ steps.resolve.outputs.base_ref }}
     # Runs for every trigger except `closed`: close_pr runs alone on clone merges so the other
     # five jobs are skipped, not missing.
     if: github.event_name == 'workflow_run' || github.event.action == 'synchronize' || github.event.action == 'labeled'
@@ -51,6 +54,7 @@ jobs:
         run: node --test ".github/scripts/*.test.cjs"
 
       - name: Resolve event and publish run context
+        id: resolve
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
