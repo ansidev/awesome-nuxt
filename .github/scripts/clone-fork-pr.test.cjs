@@ -285,6 +285,31 @@ test('main approval stage reloads the current pull request from context', () => 
   assert.match(fs.readFileSync(output, 'utf8'), /^reason=no-approval$/m);
 });
 
+test('reviewTarget resolves a fork PR from review signal metadata', () => {
+  const api = fakeApi({
+    'GET actions/workflows/fork_pr_review_signal.yaml': { id: 5 },
+    'GET pulls?state=open&per_page=100': [{
+      number: 7,
+      head: { ref: 'feature/y', sha: 'gggg7777', repo: { id: 200, full_name: 'forker/repo' } },
+      base: { ref: 'develop', repo: { id: 100, full_name: 'owner/repo' } },
+    }],
+  });
+  const run = {
+    event: 'pull_request_review',
+    conclusion: 'success',
+    head_repository: { id: 100, full_name: 'owner/repo' },
+    head_branch: 'feature/y',
+    head_sha: 'gggg7777',
+    workflow_id: 5,
+    id: 99,
+  };
+
+  const result = executor.reviewTarget(api, run, 'owner/repo');
+
+  assert.equal(result.ok, true);
+  assert.equal(result.pr.number, 7);
+});
+
 function clonePrPayload({ number = 43, original = 7, merged = true } = {}) {
   return {
     action: 'closed',
@@ -628,8 +653,8 @@ test('runCheckApproval fails on credential error', () => {
     'GET pulls/7/reviews?per_page=100': [{ state: 'APPROVED', commit_id: 'gggg7777', user: { login: 'maintainer' } }],
     'GET collaborators/maintainer/permission': { permission: 'write' },
     'GET actions/workflows/fork_pr_review_signal.yaml': { id: 5 },
-    'GET pulls?state=open&head=contributor/fork:feature/x&per_page=20': [
-      { number: 7, state: 'open', head: { sha: 'gggg7777', repo: { id: 300 }, ref: 'feature/x' }, base: { ref: 'develop', repo: { id: 100 } } },
+    'GET pulls?state=open&per_page=100': [
+      { number: 7, state: 'open', head: { sha: 'gggg7777', repo: { id: 300, full_name: 'contributor/fork' }, ref: 'feature/x' }, base: { ref: 'develop', repo: { id: 100, full_name: 'owner/repo' } } },
     ],
     'GET issues/7/comments?per_page=100': [],
     'POST issues/7/comments': { id: 1 },
