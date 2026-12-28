@@ -7,7 +7,7 @@
  * security-relevant decision can be unit-tested without mocking git or the API.
  */
 
-const ALLOWED_BASES = ['main', 'develop', 'test-asn-3'];
+const ALLOWED_BASES = ['main', 'develop'];
 const WRITE_PERMISSIONS = ['write', 'maintain', 'admin'];
 const DECIDING_REVIEW_STATES = ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'];
 

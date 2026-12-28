@@ -232,8 +232,8 @@ function handle(result) {
  * @param {object} data
  * @returns {void}
  */
-function publishStageOutputs(data, env = process.env) {
-  const outputFile = env.GITHUB_OUTPUT;
+function publishStageOutputs(data) {
+  const outputFile = process.env.GITHUB_OUTPUT;
   if (!outputFile) return;
   const lines = Object.entries(data)
     .filter(([, value]) => value !== undefined && value !== null)
@@ -345,27 +345,21 @@ function originUrl(repo, token) {
     : `https://github.com/${repo}.git`;
 }
 
-function reviewTarget(api, run, origin) {
+function reviewTarget(api, run) {
   if (run.event !== 'pull_request_review' || run.conclusion !== 'success') {
     return { ok: false, reason: 'unexpected-run' };
   }
   const signalWorkflow = api.apiOrNull(`actions/workflows/${SIGNAL_WORKFLOW_FILE}`);
   if (!signalWorkflow) return { ok: false, reason: 'signal-workflow-missing' };
   if (signalWorkflow.id !== run.workflow_id) return { ok: false, reason: 'unexpected-workflow' };
-  if (!run.head_repository?.full_name || !run.head_branch || !run.head_sha) {
-    return { ok: false, reason: 'missing-run-identity' };
-  }
+  if (!run.head_repository?.full_name || !run.head_branch) return { ok: false, reason: 'missing-run-identity' };
 
-  const originRepo = (origin || '').toLowerCase();
-  const signalRepo = run.head_repository.full_name.toLowerCase();
-  const candidates = api.apiOrNull('pulls?state=open&per_page=100') || [];
+  const candidates = api.apiOrNull(`pulls?state=open&head=${run.head_repository.full_name}:${run.head_branch}&per_page=20`) || [];
   const matches = candidates.filter((pull) => {
-    const headRepo = pull.head?.repo;
     return (
       pull.head?.sha === run.head_sha &&
-      pull.head?.ref === run.head_branch &&
-      (!originRepo || pull.base?.repo?.full_name?.toLowerCase() === originRepo) &&
-      (signalRepo === originRepo || headRepo?.full_name?.toLowerCase() === signalRepo)
+      pull.head?.repo?.id === run.head_repository.id &&
+      pull.head?.ref === run.head_branch
     );
   });
   if (matches.length !== 1) return { ok: false, reason: 'unresolved-pull-request' };
@@ -473,7 +467,7 @@ function runCheckApproval({ env = process.env, api: injectedApi, workdir, contex
 
   let targetPr = pr;
   if (context.mode === 'review') {
-    const target = reviewTarget(api, context.run, repo);
+    const target = reviewTarget(api, context.run);
     if (!target.ok) {
       if (target.reason === 'signal-workflow-missing') {
         return { ok: false, fail: 'signal workflow not on default branch', detail: SIGNAL_WORKFLOW_FILE };
@@ -528,10 +522,9 @@ function runCheckSyncStatus({ env = process.env, api: injectedApi, workdir, cont
   }
 
   fs.mkdirSync(workdir, { recursive: true });
-  if (!fs.existsSync(path.join(workdir, '.git'))) runGit(workdir, ['init', '-q', '.']);
-  const remote = runGitWithCode(workdir, ['remote', 'get-url', 'origin']);
-  if (remote.code === 0) runGit(workdir, ['remote', 'set-url', 'origin', origin]);
-  else runGit(workdir, ['remote', 'add', 'origin', origin]);
+
+  runGit(workdir, ['init', '-q', '.']);
+  runGit(workdir, ['remote', 'add', 'origin', origin]);
   runGit(workdir, ['fetch', '-q', '--no-tags', 'origin', `+refs/heads/${pr.baseRef}:refs/remotes/origin/${pr.baseRef}`]);
   runGit(workdir, ['fetch', '-q', '--no-tags', 'origin', `+refs/pull/${pr.number}/head:refs/remotes/pr/${pr.number}`]);
 
@@ -678,98 +671,12 @@ function runClosePr({ env = process.env, api: injectedApi, event } = {}) {
 }
 
 /**
- * Resolve a pull request stored in the cross-job run context.
- * @param {object} context
- * @param {object} api
- * @returns {{ok: true, pr: object} | {ok: false, skip?: string, fail?: string, detail?: string}}
- */
-function resolveStagePr(context, api) {
-  if (context.mode === 'review') {
-    const target = reviewTarget(api, context.run, context.origin);
-    if (!target.ok) {
-      if (target.reason === 'signal-workflow-missing') {
-        return { ok: false, fail: 'signal workflow not on default branch', detail: SIGNAL_WORKFLOW_FILE };
-      }
-      return { ok: false, skip: target.reason };
-    }
-    return { ok: true, pr: normalizePr(target.pr) };
-  }
-
-  if (!context.pr) return { ok: false, skip: 'missing-pull-request' };
-  return { ok: true, pr: normalizePr(api.api(`pulls/${context.pr.number}`)) };
-}
-
-/**
- * Run exactly one workflow stage. Each job gets its own workspace and reads the setup artifact.
- * @param {string} stage
+ * Orchestrates the stages in order. Kept as a thin wrapper so the `require.main` entrypoint
+ * and existing callers keep working.
  * @param {{env?: NodeJS.ProcessEnv, api?: object, workdir?: string}} [options]
  * @returns {number} process exit code
  */
-function runStage(stage, { env = process.env, api: injectedApi, workdir = process.cwd() } = {}) {
-  const api = injectedApi || createApi({ repo: env.GITHUB_REPOSITORY });
-
-  if (stage === 'setup') return handle(runSetup({ env, api, workdir }));
-  if (stage === 'close_pr') {
-    const event = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
-    return handle(runClosePr({ env, api, event }));
-  }
-
-  let context;
-  try {
-    context = contextModule.readContext({ workdir });
-  } catch (error) {
-    return fail('run context', error.message);
-  }
-
-  if (stage === 'check_approval') {
-    let pr = null;
-    if (context.mode !== 'review') {
-      const target = resolveStagePr(context, api);
-      if (!target.ok) return handle(target);
-      pr = target.pr;
-    }
-    const approval = runCheckApproval({ env, api, workdir, context, pr });
-    if (!approval.ok) return handle(approval);
-    publishStageOutputs({ approved: String(approval.approved), reason: approval.reason || '' }, env);
-    return 0;
-  }
-
-  const target = resolveStagePr(context, api);
-  if (!target.ok) return handle(target);
-  const pr = target.pr;
-
-  if (stage === 'check_sync_status') {
-    const sync = runCheckSyncStatus({ env, api, workdir, context, pr });
-    if (!sync.ok) return handle(sync);
-    publishStageOutputs({ status: sync.data.status, count: String(sync.data.count) }, env);
-    return 0;
-  }
-
-  if (stage === 'sync_branch') {
-    const status = env.SYNC_STATUS;
-    if (!['synced', 'behind', 'conflict'].includes(status)) return fail('missing sync status');
-    const branch = runSyncBranch({ env, api, workdir, context, pr, syncStatus: status });
-    if (!branch.ok) return handle(branch);
-    publishStageOutputs({ status, clone_branch: branch.data.cloneBranch, head_sha: branch.data.headSha }, env);
-    return 0;
-  }
-
-  if (stage === 'create_clone_pr') {
-    return handle(runCreateClonePr({ env, api, workdir, context, pr }));
-  }
-
-  return fail('unknown stage', stage || '(empty)');
-}
-
-/**
- * Orchestrates the stages in order for existing callers; workflow jobs pass a stage name to run
- * only that stage in its own runner.
- * @param {{env?: NodeJS.ProcessEnv, api?: object, workdir?: string, stage?: string}} [options]
- * @returns {number} process exit code
- */
-function main({ env = process.env, api: injectedApi, workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'fork-pr-clone-')), stage } = {}) {
-  if (stage) return runStage(stage, { env, api: injectedApi, workdir });
-
+function main({ env = process.env, api: injectedApi, workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'fork-pr-clone-')) } = {}) {
   const repo = env.GITHUB_REPOSITORY;
   const api = injectedApi || createApi({ repo });
 
@@ -785,7 +692,7 @@ function main({ env = process.env, api: injectedApi, workdir = fs.mkdtempSync(pa
   // Resolve the original pull request (review mode resolves it from the signal run)
   let targetPr = eventPr;
   if (mode === 'review') {
-    const target = reviewTarget(api, context.run, repo);
+    const target = reviewTarget(api, context.run);
     if (!target.ok) {
       if (target.reason === 'signal-workflow-missing') return fail('signal workflow not on default branch', SIGNAL_WORKFLOW_FILE);
       return skip(target.reason);
@@ -796,7 +703,7 @@ function main({ env = process.env, api: injectedApi, workdir = fs.mkdtempSync(pa
   // Stage 2: check_approval — re-reads approvals and credentials from the API
   const approval = runCheckApproval({ env, api, workdir, context, pr: targetPr });
   if (!approval.ok) return handle(approval);
-  publishStageOutputs({ approved: String(approval.approved), reason: approval.reason || '' }, env);
+  publishStageOutputs({ approved: String(approval.approved), reason: approval.reason || '' });
   if (!approval.approved) {
     const cloneExists = Boolean(existingClonePr(api, repo, policy.cloneBranchName(targetPr.number)));
     if (cloneExists && mode === 'sync') {
@@ -808,12 +715,12 @@ function main({ env = process.env, api: injectedApi, workdir = fs.mkdtempSync(pa
   // Stage 3: check_sync_status — synced / behind / conflict before branch work
   const sync = runCheckSyncStatus({ env, api, workdir, context, pr: targetPr });
   if (!sync.ok) return handle(sync);
-  publishStageOutputs({ status: sync.data.status, count: String(sync.data.count) }, env);
+  publishStageOutputs({ status: sync.data.status, count: String(sync.data.count) });
 
   // Stage 4: sync_branch — gated by the workflow `if`; defends itself too
   const branch = runSyncBranch({ env, api, workdir, context, pr: targetPr, syncStatus: sync.data.status });
   if (!branch.ok) return handle(branch);
-  publishStageOutputs({ status: sync.data.status, clone_branch: branch.data.cloneBranch, head_sha: branch.data.headSha }, env);
+  publishStageOutputs({ status: sync.data.status, clone_branch: branch.data.cloneBranch, head_sha: branch.data.headSha });
 
   // Stage 5: create_clone_pr
   return handle(runCreateClonePr({ env, api, workdir, context, pr: targetPr }));
@@ -852,9 +759,7 @@ module.exports = {
 
 if (require.main === module) {
   try {
-    const stage = process.argv[2];
-    const workdir = stage ? process.cwd() : fs.mkdtempSync(path.join(os.tmpdir(), 'fork-pr-clone-'));
-    process.exitCode = main({ stage, workdir });
+    process.exitCode = main({ workdir: fs.mkdtempSync(path.join(os.tmpdir(), 'fork-pr-clone-')) });
   } catch (error) {
     process.stderr.write(`::error title=clone-fork-pr::${error.message}\n`);
     process.exitCode = 1;
