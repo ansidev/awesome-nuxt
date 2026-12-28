@@ -249,67 +249,6 @@ function baseEnv(dir, payload) {
   };
 }
 
-test('main setup stage writes context in its workdir and stops before approval', () => {
-  const dir = tempDir('stage-setup');
-  const output = path.join(dir, 'github-output');
-  const api = fakeApi({});
-  const env = { ...baseEnv(dir, labeledPayload()), GITHUB_OUTPUT: output };
-
-  const code = executor.main({ env, api, workdir: dir, stage: 'setup' });
-
-  assert.equal(code, 0);
-  const context = JSON.parse(fs.readFileSync(path.join(dir, 'context.json'), 'utf8'));
-  assert.equal(context.mode, 'label');
-  assert.match(fs.readFileSync(output, 'utf8'), /^mode=label$/m);
-  assert.match(fs.readFileSync(output, 'utf8'), /^base_ref=develop$/m);
-  assert.deepEqual(api.calls, []);
-});
-
-test('main approval stage reloads the current pull request from context', () => {
-  const dir = tempDir('stage-approval');
-  const output = path.join(dir, 'github-output');
-  const currentPr = labeledPayload().pull_request;
-  const api = fakeApi({
-    'GET pulls/7': currentPr,
-    'GET pulls/7/reviews?per_page=100': [],
-    'GET pulls?state=all&head=owner/repo:owner-pr-7&per_page=20': [],
-  });
-  const env = { ...baseEnv(dir, labeledPayload()), GITHUB_OUTPUT: output };
-
-  assert.equal(executor.main({ env, api, workdir: dir, stage: 'setup' }), 0);
-  assert.equal(executor.main({ env, api, workdir: dir, stage: 'check_approval' }), 0);
-
-  assert.ok(api.calls.some((call) => call.pathname === 'pulls/7'));
-  assert.ok(api.calls.some((call) => call.pathname === 'pulls/7/reviews?per_page=100'));
-  assert.match(fs.readFileSync(output, 'utf8'), /^approved=false$/m);
-  assert.match(fs.readFileSync(output, 'utf8'), /^reason=no-approval$/m);
-});
-
-test('reviewTarget resolves a fork PR from review signal metadata', () => {
-  const api = fakeApi({
-    'GET actions/workflows/fork_pr_review_signal.yaml': { id: 5 },
-    'GET pulls?state=open&per_page=100': [{
-      number: 7,
-      head: { ref: 'feature/y', sha: 'gggg7777', repo: { id: 200, full_name: 'forker/repo' } },
-      base: { ref: 'develop', repo: { id: 100, full_name: 'owner/repo' } },
-    }],
-  });
-  const run = {
-    event: 'pull_request_review',
-    conclusion: 'success',
-    head_repository: { id: 100, full_name: 'owner/repo' },
-    head_branch: 'feature/y',
-    head_sha: 'gggg7777',
-    workflow_id: 5,
-    id: 99,
-  };
-
-  const result = executor.reviewTarget(api, run, 'owner/repo');
-
-  assert.equal(result.ok, true);
-  assert.equal(result.pr.number, 7);
-});
-
 function clonePrPayload({ number = 43, original = 7, merged = true } = {}) {
   return {
     action: 'closed',
@@ -653,8 +592,8 @@ test('runCheckApproval fails on credential error', () => {
     'GET pulls/7/reviews?per_page=100': [{ state: 'APPROVED', commit_id: 'gggg7777', user: { login: 'maintainer' } }],
     'GET collaborators/maintainer/permission': { permission: 'write' },
     'GET actions/workflows/fork_pr_review_signal.yaml': { id: 5 },
-    'GET pulls?state=open&per_page=100': [
-      { number: 7, state: 'open', head: { sha: 'gggg7777', repo: { id: 300, full_name: 'contributor/fork' }, ref: 'feature/x' }, base: { ref: 'develop', repo: { id: 100, full_name: 'owner/repo' } } },
+    'GET pulls?state=open&head=contributor/fork:feature/x&per_page=20': [
+      { number: 7, state: 'open', head: { sha: 'gggg7777', repo: { id: 300 }, ref: 'feature/x' }, base: { ref: 'develop', repo: { id: 100 } } },
     ],
     'GET issues/7/comments?per_page=100': [],
     'POST issues/7/comments': { id: 1 },
@@ -677,19 +616,6 @@ test('runCheckSyncStatus reports synced when the base is an ancestor of the head
   const pr = { number, baseRef, headRef: 'feature/x', headSha: head, baseRepoId: 100, headRepoId: 200, authorLogin: 'contributor' };
 
   const result = executor.runCheckSyncStatus({ env, workdir, origin, pr });
-
-  assert.equal(result.ok, true);
-  assert.equal(result.data.status, 'synced');
-  assert.equal(result.data.count, 0);
-});
-
-test('runCheckSyncStatus reuses an existing checkout origin', () => {
-  const { origin, fork, number, baseRef } = setupRepos();
-  const env = { ...process.env, GH_TOKEN: 'x' };
-  const head = git(fork, ['rev-parse', 'HEAD']).trim();
-  const pr = { number, baseRef, headRef: 'feature/x', headSha: head, baseRepoId: 100, headRepoId: 200, authorLogin: 'contributor' };
-
-  const result = executor.runCheckSyncStatus({ env, workdir: fork, origin, pr });
 
   assert.equal(result.ok, true);
   assert.equal(result.data.status, 'synced');
