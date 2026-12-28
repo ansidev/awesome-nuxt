@@ -399,9 +399,22 @@ test('main fails with an actionable message when the signal workflow is missing'
   const payload = {
     workflow_run: { id: 99, event: 'pull_request_review', conclusion: 'success', workflow_id: 5, head_sha: 'eeee5555' },
   };
-  const code = executor.main({ env: baseEnv(dir, payload), api, workdir: dir });
+  let stderr = '';
+  const originalWrite = process.stderr.write;
+  process.stderr.write = (chunk) => {
+    stderr += chunk;
+    return true;
+  };
+
+  let code;
+  try {
+    code = executor.main({ env: baseEnv(dir, payload), api, workdir: dir });
+  } finally {
+    process.stderr.write = originalWrite;
+  }
 
   assert.equal(code, 1);
+  assert.match(stderr, /signal workflow not on default branch: fork_pr_review_signal\.yaml/);
 });
 
 function labeledPayload({ number = 7, label = 'deploy-preview' } = {}) {
