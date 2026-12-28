@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/) and this project adheres to [Semantic Versioning](http://semver.org).
 
+## [v2.4.0](https://github.com/ansidev/awesome-nuxt/compare/v2.3.0...v2.4.0) (2026-12-28)
+
+### Bug Fixes
+
+- **ASN-2:** give the clone cherry-pick an explicit git identity
+
+- **ci:** resolve review signals by PR head identity
+
+- **ci:** hydrate staged PR context across jobs
+
+- **ci:** run workflow stages in separate jobs
+
+- **ci:** expose setup outputs to downstream jobs
+
+- **ci:** check out scripts and use valid job expressions
+
+### Documentations
+
+- add nuxt-telegram-auth to community modules
+
+Full Changelog: [v2.3.0...v2.4.0](https://github.com/ansidev/awesome-nuxt/compare/v2.3.0...v2.4.0)
+
 ## [v2.3.0](https://github.com/ansidev/awesome-nuxt/compare/v2.2.1...v2.3.0) (2026-12-05)
 
 ### Bug Fixes
