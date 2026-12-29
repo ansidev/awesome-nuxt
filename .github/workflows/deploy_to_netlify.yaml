@@ -77,7 +77,7 @@ jobs:
       netlify_deploy_alias: ${{ steps.deploy_environment.outputs.netlify_deploy_alias }}
 
   deploy:
-    if: (github.event.action != 'closed' || github.event.pull_request.merged == true) && github.event.pull_request.base.repo.full_name == github.repository
+    if: (github.event.action != 'closed' || github.event.pull_request.merged == true) && github.event.pull_request.head.repo.full_name == github.repository
     needs: set_deploy_environment
     environment:
       name: ${{ needs.set_deploy_environment.outputs.github_environment }}
