@@ -175,3 +175,4 @@
 - [nuxt-i18n-micro](https://github.com/s00d/nuxt-i18n-micro) - Lightweight, high-performance i18n module for Nuxt with strategy-based routing and minimal overhead.
 - [@ciphera-net/pulse-nuxt](https://github.com/ciphera-net/pulse-nuxt) - Add Pulse Analytics to a Nuxt site — privacy-first, cookieless web analytics in one module, under 3 KB, with no runtime dependencies.
 - [nuxt-telegram-auth](https://github.com/halitsever/nuxt-telegram-auth) - Telegram Login for Nuxt 4 with a login button or the OpenID Connect redirect, checked on the server and kept in a sealed session cookie.
+- [@gradescom/nuxt](https://github.com/smart-sites/nuxt-grades-reviews) - Nuxt module that adds a `GradesReviews` component to show your business reviews with a Grades.com widget (badge, carousel, grid, list). Needs a Grades.com account; Grades.com is a paid service with a 14-day free trial.
