@@ -14,6 +14,12 @@
 
 **Tutorials published in:**
 
+## 2026
+
+![Nuxt.js v3][nuxt-v3-label]
+
+- [Nuxt 3 Reached End of Life on 31 July 2026: what actually changes and how to upgrade](https://vuetelemetry.com/articles/nuxt-3-end-of-life)
+
 ## 2020
 
 ![Nuxt.js v2][nuxt-v2-label] ![Nuxt.js v1][nuxt-v1-label]

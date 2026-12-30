@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/) and this project adheres to [Semantic Versioning](http://semver.org).
 
+## [v2.4.5](https://github.com/ansidev/awesome-nuxt/compare/v2.4.4...v2.4.5) (2026-12-30)
+
+### Bug Fixes
+
+- **ci:** handle Dependabot PRs in clone policy and Netlify deploys
+
+Full Changelog: [v2.4.4...v2.4.5](https://github.com/ansidev/awesome-nuxt/compare/v2.4.4...v2.4.5)
+
 ## [v2.4.4](https://github.com/ansidev/awesome-nuxt/compare/v2.4.3...v2.4.4) (2026-12-30)
 
 ### Bug Fixes
