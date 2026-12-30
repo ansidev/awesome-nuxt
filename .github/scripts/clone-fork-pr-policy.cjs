@@ -94,7 +94,7 @@ function headApproved(pr, reviews, permissionsByLogin) {
  * @returns {{ok: true, cloneBranch: string} | {ok: false, reason: string}}
  */
 function shouldClone(pr, reviews, permissionsByLogin) {
-  if (!isFork(pr)) return { ok: false, reason: 'same-repository' };
+  if (!isFork(pr) && pr.authorLogin !== 'dependabot[bot]') return { ok: false, reason: 'same-repository' };
   if (isCloneBranch(pr.headRef)) return { ok: false, reason: 'clone-pr' };
   if (pr.merged) return { ok: false, reason: 'pr-merged' };
   if (pr.state !== 'open') return { ok: false, reason: 'pr-not-open' };
@@ -111,7 +111,7 @@ function cloneBody(originalNumber) {
   return [
     `Clones #${originalNumber}`,
     '',
-    'This pull request re-creates the approved fork contribution inside the base repository so the',
+    'This pull request re-creates the approved contribution inside the base repository so the',
     'deployment pipeline can run with repository secrets. Review and merge this pull request instead',
     `of #${originalNumber}; the original is closed automatically once this one merges.`,
     '',
@@ -125,7 +125,7 @@ function cloneComment(originalNumber, cloneUrl) {
   return [
     `Superseded by ${cloneUrl} (\`Clones #${originalNumber}\`).`,
     '',
-    'The clone pull request re-creates these commits inside this repository so the deployment',
+    'The clone pull request re-creates these approved commits inside this repository so the deployment',
     'pipeline runs with repository secrets. Please review and merge the clone instead of this pull',
     'request; it is closed automatically once the clone merges.',
     '',
