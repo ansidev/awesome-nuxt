@@ -105,6 +105,17 @@ test('shouldClone rejects same-repository pull requests', () => {
   assert.equal(result.reason, 'same-repository');
 });
 
+test('shouldClone allows an approved Dependabot pull request from the base repository', () => {
+  assert.deepEqual(
+    policy.shouldClone(
+      forkPr({ headRepoId: BASE_REPO_ID, authorLogin: 'dependabot[bot]' }),
+      [review()],
+      WRITE,
+    ),
+    { ok: true, cloneBranch: 'owner-pr-42' },
+  );
+});
+
 test('shouldClone rejects clone pull requests', () => {
   const result = policy.shouldClone(forkPr({ headRef: 'owner-pr-42' }), [review()], WRITE);
   assert.equal(result.ok, false);
